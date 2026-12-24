@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="683" viewBox="0 0 640 683" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Writing speed from the first start to this build</title>
+<desc id="d">llama.cpp, for comparison: 38; quartz on two cards, exchange through system RAM: 50; Cards write directly to each other: 56; 8 bit outside the experts, recorded steps, smaller packets: 78; Small kernels merged: 88; One token guessed ahead: 104; Faster mixer for two tokens at once: 110; Projections grouped: 115; New expert kernels, smaller vocabulary for guessing: 158; Router weights in BF16: 159; Faster kernels for experts, mixer and exchange: 188; Load ahead of waiting, no separate flags: 196; Shorter machine code (this build): 202</desc>
+<rect width="640" height="683" fill="#ffffff"/>
+<text x="24" y="36" font-size="21" font-weight="600" fill="#191919">Writing: from 50 to 202 tokens per second</text>
+<text x="24" y="60" font-size="15" fill="#666666">Short prompts, no randomness, 150 W per card. Same question from 104 on.</text>
+<text x="24" y="97" font-size="15" fill="#191919">llama.cpp, for comparison</text>
+<path d="M24,103h101.4a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-101.4z" fill="#a8a8a8"/>
+<text x="137.4" y="117.5" font-size="16" font-weight="600" fill="#191919">38</text>
+<text x="24" y="142" font-size="15" fill="#191919">quartz on two cards, exchange through system RAM</text>
+<path d="M24,148h134.6a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-134.6z" fill="#a9cdf5"/>
+<text x="170.6" y="162.5" font-size="16" font-weight="600" fill="#191919">50</text>
+<text x="24" y="187" font-size="15" fill="#191919">Cards write directly to each other</text>
+<path d="M24,193h151.2a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-151.2z" fill="#a9cdf5"/>
+<text x="187.2" y="207.5" font-size="16" font-weight="600" fill="#191919">56</text>
+<text x="24" y="232" font-size="15" fill="#191919">8 bit outside the experts, recorded steps, smaller packets</text>
+<path d="M24,238h212.2a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-212.2z" fill="#a9cdf5"/>
+<text x="248.2" y="252.5" font-size="16" font-weight="600" fill="#191919">78</text>
+<text x="24" y="277" font-size="15" fill="#191919">Small kernels merged</text>
+<path d="M24,283h239.9a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-239.9z" fill="#a9cdf5"/>
+<text x="275.9" y="297.5" font-size="16" font-weight="600" fill="#191919">88</text>
+<text x="24" y="322" font-size="15" fill="#191919">One token guessed ahead</text>
+<path d="M24,328h284.2a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-284.2z" fill="#a9cdf5"/>
+<text x="320.2" y="342.5" font-size="16" font-weight="600" fill="#191919">104</text>
+<text x="24" y="367" font-size="15" fill="#191919">Faster mixer for two tokens at once</text>
+<path d="M24,373h300.9a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-300.9z" fill="#a9cdf5"/>
+<text x="336.9" y="387.5" font-size="16" font-weight="600" fill="#191919">110</text>
+<text x="24" y="412" font-size="15" fill="#191919">Projections grouped</text>
+<path d="M24,418h314.8a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-314.8z" fill="#a9cdf5"/>
+<text x="350.8" y="432.5" font-size="16" font-weight="600" fill="#191919">115</text>
+<text x="24" y="457" font-size="15" fill="#191919">New expert kernels, smaller vocabulary for guessing</text>
+<path d="M24,463h434.0a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-434.0z" fill="#a9cdf5"/>
+<text x="470.0" y="477.5" font-size="16" font-weight="600" fill="#191919">158</text>
+<text x="24" y="502" font-size="15" fill="#191919">Router weights in BF16</text>
+<path d="M24,508h436.7a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-436.7z" fill="#a9cdf5"/>
+<text x="472.7" y="522.5" font-size="16" font-weight="600" fill="#191919">159</text>
+<text x="24" y="547" font-size="15" fill="#191919">Faster kernels for experts, mixer and exchange</text>
+<path d="M24,553h517.1a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-517.1z" fill="#a9cdf5"/>
+<text x="553.1" y="567.5" font-size="16" font-weight="600" fill="#191919">188</text>
+<text x="24" y="592" font-size="15" fill="#191919">Load ahead of waiting, no separate flags</text>
+<path d="M24,598h539.3a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-539.3z" fill="#a9cdf5"/>
+<text x="575.3" y="612.5" font-size="16" font-weight="600" fill="#191919">196</text>
+<text x="24" y="637" font-size="15" font-weight="600" fill="#191919">Shorter machine code (this build)</text>
+<path d="M24,643h556.0a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-556.0z" fill="#257de0"/>
+<text x="592.0" y="657.5" font-size="16" font-weight="600" fill="#191919">202</text>
+</svg>

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="310" viewBox="0 0 640 310" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
+<title id="t">How the two cards work together</title>
+<desc id="d">Each card holds one half of every expert and computes the same layer at the same time. Each card writes its partial sums into a mailbox in system RAM. The other card fetches them there and adds them to its own. No card gets an address in the other one.</desc>
+<rect width="640" height="310" fill="#0d1117"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0L10,5L0,10z" fill="#338ced"/></marker></defs>
+<text x="24" y="36" font-size="21" font-weight="600" fill="#efefef">Both cards work on every token together</text>
+<text x="24" y="60" font-size="15" fill="#9c9c9c">They swap their halves of each sum through system RAM.</text>
+<rect x="24" y="84" width="170" height="202" rx="8" fill="#151b23" stroke="#3a444f"/>
+<text x="38" y="112" font-size="17" font-weight="600" fill="#efefef">Card 0</text>
+<rect x="38" y="126" width="142" height="62" rx="4" fill="#1f4a78"/>
+<text x="48" y="152" font-size="15" font-weight="600" fill="#efefef">half of every</text>
+<text x="48" y="171" font-size="15" font-weight="600" fill="#efefef">expert</text>
+<text x="38" y="220" font-size="14" fill="#9c9c9c">adds both halves</text>
+<text x="38" y="239" font-size="14" fill="#9c9c9c">and goes on</text>
+<rect x="446" y="84" width="170" height="202" rx="8" fill="#151b23" stroke="#3a444f"/>
+<text x="460" y="112" font-size="17" font-weight="600" fill="#efefef">Card 1</text>
+<rect x="460" y="126" width="142" height="62" rx="4" fill="#1f4a78"/>
+<text x="470" y="152" font-size="15" font-weight="600" fill="#efefef">half of every</text>
+<text x="470" y="171" font-size="15" font-weight="600" fill="#efefef">expert</text>
+<text x="460" y="220" font-size="14" fill="#9c9c9c">adds both halves</text>
+<text x="460" y="239" font-size="14" fill="#9c9c9c">and goes on</text>
+<rect x="240" y="84" width="160" height="202" rx="8" fill="#151b23" stroke="#3a444f"/>
+<text x="320" y="112" font-size="17" text-anchor="middle" font-weight="600" fill="#efefef">System RAM</text>
+<rect x="252" y="130" width="136" height="44" rx="4" fill="#0d1117" stroke="#3a444f"/>
+<text x="320" y="157" font-size="14" text-anchor="middle" fill="#efefef">mailbox for card 1</text>
+<rect x="252" y="184" width="136" height="44" rx="4" fill="#0d1117" stroke="#3a444f"/>
+<text x="320" y="211" font-size="14" text-anchor="middle" fill="#efefef">mailbox for card 0</text>
+<path d="M182,152L250,152" stroke="#338ced" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M390,152L444,152" stroke="#338ced" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M444,206L390,206" stroke="#338ced" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M250,206L196,206" stroke="#338ced" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<text x="320" y="254" font-size="14" text-anchor="middle" fill="#9c9c9c">100 sums per pass</text>
+<text x="320" y="273" font-size="14" text-anchor="middle" fill="#9c9c9c">through the model</text>
+</svg>

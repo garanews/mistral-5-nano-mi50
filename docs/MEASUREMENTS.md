@@ -1,0 +1,115 @@
+# Measurements
+
+**Two cards (Felix's machine): 2× MI50 32 GB, 150 W limit per card, PCIe 3.0 x8, i7-7700, 64 GB RAM. Experts in MXFP4, nearly everything else in Q8_0. Mode `safe`, 24 December 2026.**
+
+## What is in which format
+
+Counted from the header of the model file, 98.5 billion values:
+
+| Part | Values | In the file | On the cards |
+|---|---:|---|---|
+| Experts | 94.85 % | MXFP4, 4.25 bit | the same |
+| Projections, shared experts, output | 5.11 % | BF16 | Q8_0, converted while loading (404 matrices) ¹ |
+| Norms, router, small tables | 0.05 % | FP32 | FP32, the router also in BF16 without loss ² |
+
+¹ The word table stays in BF16, in system RAM. One projection is also kept in FP32 for reading.<br>² Every router value in this file fits into BF16 exactly. Writing uses that copy, reading a turned FP32 copy and, for short remainders, FP16.
+
+## Speed on two cards
+
+**Through the server,** 30 everyday questions one after the other, reading included, no randomness, low thinking level: 47,473 tokens in 227 seconds, **209 tokens per second**, twice in a row with the same answers. Question by question the median is 207. All 30 answers ended on their own. The questions are in [`tools/everyday/questions.jsonl`](../tools/everyday/questions.jsonl): household, operations, writing, knowledge, reasoning, four programming tasks and two longer texts. We wrote them for this measurement. To repeat it, start the server and run `tools/everyday.py`.
+
+An older set of ours, which we cannot publish because it is about our own homes, gave 184. Four of its questions are programming tasks with 88 automatic tests, and this version passes all of them.
+
+**In the check program,** 256 tokens each, no randomness, average of three passes in one session:
+
+| Prompt | Reading t/s | Writing t/s, plain | Writing t/s, one token guessed ahead |
+|---|---:|---:|---:|
+| short 1, 40 tokens, German | – | 172 | 202 |
+| short 2, 47 tokens, German | – | 172 | 230 |
+| short 3, 36 tokens, English | – | 172 | 189 |
+| short 4, 36 tokens, English | – | 172 | 207 |
+| operating log, 6,099 tokens | 2,319 | 164 | 225 |
+| operating log, 14,023 tokens | 2,312 | 160 | 220 |
+
+With guessing switched on, reading is about 1 % slower (2,287 and 2,281), because the guessing part has to read the text too. The three passes of a line differed by less than 0.7 %.
+
+**Long texts through the server:** 180,447 tokens read at 1,791 tokens per second, then written at 152. The whole request took 104 seconds. A new question about a 14,000-token text it already knows starts after 0.9 instead of 6.2 seconds, with the same answer as without that memory.
+
+## Two ways between the cards
+
+The cards can exchange their results through system RAM (`safe`), or write them directly into each other's memory (`full`), which needs [other firmware](FULL-BAR.md) and [another kernel](KERNEL-P2P.md). The same build, the same cards, one after the other in the same night:
+
+| Tokens per second | `safe` | `full` |
+|---|---:|---:|
+| 30 everyday questions through the server | 209 | 211 |
+| four short prompts, plain | 172 | 173 |
+| four short prompts, one token guessed ahead | 207 | 209 |
+| 6,099 tokens, reading | 2,319 | 2,346 |
+| 6,099 tokens, writing with one token guessed ahead | 225 | 227 |
+| 14,023 tokens, reading | 2,312 | 2,340 |
+| 14,023 tokens, writing with one token guessed ahead | 220 | 221 |
+
+**The largest difference is 1.2 %,** and both write the same words. Two things made that possible: the kernels fetch everything else before they wait for the other card, and while reading, the copy engine fetches the other card's half from RAM while the compute units keep working. Before that, `safe` was up to 10 % slower.
+
+Both runs used our cards with the new firmware. `safe` should need nothing of what that firmware or the kernel change, but we have not run it on unmodified cards.
+
+## Energy
+
+Measured on 24 December 2026 with a smart plug that feeds the whole computer: two MI50 at a 150 W limit, i7-7700, and a third, small card that watches cameras and keeps running. One value every 5 seconds, two to four minutes per line.
+
+| | Tokens/s | At the wall | Per 1,000 tokens ¹ | Tokens per kWh ¹ |
+|---|---:|---:|---:|---:|
+| writing, plain | 172 | 473 W | 0.78 Wh | 1.3 million |
+| writing, one token guessed ahead | 196 | 478 W | 0.69 Wh | 1.4 million |
+| reading, 14,023 tokens | 2,311 | 477 W | 0.06 Wh | 17 million |
+| model loaded, nothing to do | – | 115 W | – | – |
+
+¹ Counted over the whole measuring time, with reading the question and the short pauses between the runs. So it is a little more than watts divided by speed.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/energy-dark.svg">
+  <img src="images/energy-light.svg" width="620" alt="Bar chart, watt hours at the wall for 1,000 tokens: writing with one token guessed ahead 0.69, plain writing 0.78, reading 0.06.">
+</picture>
+
+The cards' own sensors showed 148 to 153 W each. Writing: one short prompt, 1,800 tokens each time, 10 and 12 passes. Reading: the same text 38 times, twice in each of 19 passes, measured from the second time on. With guessing, the value depends on the text like the speed does: a text that is easier to guess needs less.
+
+## Four cards
+
+**Preliminary.** Four MI50 32 GB in Oktay's machine, 150 W limit per card, PCIe 3.0 x8, no randomness, 512 tokens, average of three runs in one session, 24 December 2026:
+
+| Prompt | Reading t/s | Writing t/s, plain | Writing t/s, one token guessed ahead |
+|---|---:|---:|---:|
+| short, 40 tokens | – | 210.5 | 235.4 |
+| 6,099 tokens, operating log | 3,072 | 199.1 | 264.4 |
+| 6,128 tokens, code | 3,072 | 199.6 | 252.6 |
+
+The code prompt is not in this repository. With guessing, reading was about 1 % slower in the version of the day before. In an earlier, slower version the cards drew 99 to 119 W while writing. We have not measured this again with this build.
+
+The program for four cards comes out of the build, but the script that sets its switches is not in this repository yet. We will add it when we repeat these runs.
+
+**Why preliminary:** one of the four cards gives a wrong number now and then ([card test](CARD-TEST.md)). We repeated 18 long answers of an earlier version with every card in another role, and all of them came out word for word the same. So we found no effect on our results, but a rare single error is still possible. We will repeat the runs in this table once all four slots have passed the test. The four-card engine is a program for measuring so far, not a chat server.
+
+## How exact is it
+
+Several kernels add up the same numbers in another order or with other rounding than the plain ones. So "the same bits" is no longer a useful measure. We compared with the most exact path we have instead: four cards, all fast reading kernels off, sums in FP32.
+
+We let that path answer 19 prompts, 15,201 tokens in total, and then asked the two-card engine at every one of these positions which token it would have chosen:
+
+| | Other choice than the exact path | Mean loss |
+|---|---:|---:|
+| our kernels until 23 December | 274 of 15,201 | 0.20029 |
+| this build | **223** of 15,201 | 0.19911 |
+
+It was closer on 13 texts, further away on 3 and equal on 3 (sign test, p = 0.02). We have not looked at each of the differences. The exact path ran on the four-card machine described above, so this comparison will be repeated as well.
+
+**The same words every time:** without randomness the six texts of `tools/measure.sh` gave the same tokens in every run, with and without guessing. The script compares yours with ours. This holds as long as the prompt is read in the same pieces: another piece size rounds differently and can change words.
+
+**Exception:** follow-up questions in a running chat. The server remembers intermediate states and continues reading in other pieces, which rounds differently. The answer can then differ in single words.
+
+## An earlier blind test
+
+On 22 December two AI models, GPT-6.3 Astra and Claude Opus 5.5, compared answers of the slower and the faster reading kernels, 90 pairs from 30 tasks, without knowing which was which. Points: 210 to 212 and 224 to 228 of 270. **No consistent preference, and that is all it says.** 90 pairs cannot rule out a small difference, and it was an earlier build than this one.
+
+## Public benchmark
+
+Not run yet for this version.

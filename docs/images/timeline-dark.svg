@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="752" viewBox="0 0 640 752" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
+<title id="t">One layer of the model in slow motion</title>
+<desc id="d">Take in the text: 38 µs; Update the model’s memory: 11 µs; Read the model’s memory: 7 µs; Exchange between the cards: 13 µs; Choose the experts: 12 µs; Experts, part 1: 19 µs; Experts, part 2: 15 µs; Exchange between the cards: 11 µs; Short sum: 4 µs; Exchange between the cards: 15 µs</desc>
+<rect width="640" height="752" rx="12" fill="#0d1117"/>
+<text x="24" y="36" font-size="21" font-weight="600" text-anchor="start" fill="#efefef">One layer of the model in slow motion</text>
+<text x="24" y="60" font-size="15" font-weight="400" text-anchor="start" fill="#9c9c9c">Every token runs through 40 layers. This is a typical one.</text>
+<text x="24" y="81" font-size="15" font-weight="400" text-anchor="start" fill="#9c9c9c">Upper bar: card 1. Lower bar: card 2. Time in µs, millionths of a second.</text>
+<rect x="24" y="96" width="16" height="13" rx="3" fill="#3987e5"/>
+<text x="50" y="108" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">reads model weights, card memory almost at its limit</text>
+<rect x="24" y="118" width="16" height="13" rx="3" fill="#d95926"/>
+<text x="50" y="130" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">computes a lot: shorter code helps here</text>
+<rect x="24" y="140" width="16" height="13" rx="3" fill="#199e70"/>
+<text x="50" y="152" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">waits a lot, for card memory or for the other card</text>
+<line x1="24.0" x2="24.0" y1="176" y2="686" stroke="#30363d"/>
+<text x="24" y="706" font-size="14" font-weight="400" text-anchor="start" fill="#9c9c9c">0</text>
+<line x1="122.7" x2="122.7" y1="176" y2="686" stroke="#30363d"/>
+<text x="123" y="706" font-size="14" font-weight="400" text-anchor="middle" fill="#9c9c9c">25 µs</text>
+<line x1="221.3" x2="221.3" y1="176" y2="686" stroke="#30363d"/>
+<text x="221" y="706" font-size="14" font-weight="400" text-anchor="middle" fill="#9c9c9c">50 µs</text>
+<line x1="320.0" x2="320.0" y1="176" y2="686" stroke="#30363d"/>
+<text x="320" y="706" font-size="14" font-weight="400" text-anchor="middle" fill="#9c9c9c">75 µs</text>
+<line x1="418.7" x2="418.7" y1="176" y2="686" stroke="#30363d"/>
+<text x="419" y="706" font-size="14" font-weight="400" text-anchor="middle" fill="#9c9c9c">100 µs</text>
+<line x1="517.3" x2="517.3" y1="176" y2="686" stroke="#30363d"/>
+<text x="517" y="706" font-size="14" font-weight="400" text-anchor="middle" fill="#9c9c9c">125 µs</text>
+<line x1="616.0" x2="616.0" y1="176" y2="686" stroke="#30363d"/>
+<text x="616" y="706" font-size="14" font-weight="400" text-anchor="end" fill="#9c9c9c">150 µs</text>
+<text x="24" y="196" font-size="15" font-weight="400" text-anchor="start" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Take in the text <tspan font-weight="700">38 µs</tspan></text>
+<rect x="24.0" y="203" width="147.4" height="10" rx="2" fill="#3987e5"/>
+<rect x="24.0" y="215" width="147.4" height="10" rx="2" fill="#3987e5"/>
+<text x="172" y="246" font-size="15" font-weight="400" text-anchor="start" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Update the model’s memory <tspan font-weight="700">11 µs</tspan></text>
+<rect x="172.4" y="253" width="41.2" height="10" rx="2" fill="#199e70"/>
+<rect x="172.4" y="265" width="41.2" height="10" rx="2" fill="#199e70"/>
+<text x="215" y="296" font-size="15" font-weight="400" text-anchor="start" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Read the model’s memory <tspan font-weight="700">7 µs</tspan></text>
+<rect x="214.6" y="303" width="25.0" height="10" rx="2" fill="#3987e5"/>
+<rect x="214.6" y="315" width="25.4" height="10" rx="2" fill="#3987e5"/>
+<text x="241" y="346" font-size="15" font-weight="400" text-anchor="start" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Exchange between the cards <tspan font-weight="700">13 µs</tspan></text>
+<rect x="240.7" y="353" width="49.5" height="10" rx="2" fill="#199e70"/>
+<rect x="241.1" y="365" width="49.5" height="10" rx="2" fill="#199e70"/>
+<text x="341" y="396" font-size="15" font-weight="400" text-anchor="end" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Choose the experts <tspan font-weight="700">12 µs</tspan></text>
+<rect x="291.2" y="403" width="48.3" height="10" rx="2" fill="#199e70"/>
+<rect x="291.6" y="415" width="48.3" height="10" rx="2" fill="#199e70"/>
+<text x="415" y="446" font-size="15" font-weight="400" text-anchor="end" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Experts, part 1 <tspan font-weight="700">19 µs</tspan></text>
+<rect x="340.5" y="453" width="71.6" height="10" rx="2" fill="#d95926"/>
+<rect x="340.9" y="465" width="72.8" height="10" rx="2" fill="#d95926"/>
+<text x="474" y="496" font-size="15" font-weight="400" text-anchor="end" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Experts, part 2 <tspan font-weight="700">15 µs</tspan></text>
+<rect x="413.1" y="503" width="58.2" height="10" rx="2" fill="#d95926"/>
+<rect x="414.7" y="515" width="58.6" height="10" rx="2" fill="#d95926"/>
+<text x="517" y="546" font-size="15" font-weight="400" text-anchor="end" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Exchange between the cards <tspan font-weight="700">11 µs</tspan></text>
+<rect x="472.3" y="553" width="41.2" height="10" rx="2" fill="#199e70"/>
+<rect x="474.3" y="565" width="41.2" height="10" rx="2" fill="#199e70"/>
+<text x="532" y="596" font-size="15" font-weight="400" text-anchor="end" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Short sum <tspan font-weight="700">4 µs</tspan></text>
+<rect x="514.6" y="603" width="14.8" height="10" rx="2" fill="#199e70"/>
+<rect x="516.5" y="615" width="14.4" height="10" rx="2" fill="#199e70"/>
+<text x="590" y="646" font-size="15" font-weight="400" text-anchor="end" fill="#efefef" paint-order="stroke" stroke="#0d1117" stroke-width="5">Exchange between the cards <tspan font-weight="700">15 µs</tspan></text>
+<rect x="530.4" y="653" width="58.2" height="10" rx="2" fill="#199e70"/>
+<rect x="531.9" y="665" width="56.2" height="10" rx="2" fill="#199e70"/>
+<text x="24" y="738" font-size="14" font-weight="400" text-anchor="start" fill="#9c9c9c">Two MI50 at 150 W, 24 December 2026, before the shortening. Median of 240 layers.</text>
+</svg>
