@@ -9,7 +9,7 @@ MODELS=/path/to/models scripts/start.sh safe      # the cards exchange data thro
 MODELS=/path/to/models scripts/start.sh full      # each card writes directly into the other one, needs other firmware and another kernel
 ```
 
-Both modes gave the same words in every run, and `full` is about 1 % faster: [MEASUREMENTS](MEASUREMENTS.md#two-ways-between-the-cards). Only the place of the mailboxes differs: in system RAM, or in the memory of the card that receives. `full` needs [all 32 GB visible](FULL-BAR.md) and [another kernel](KERNEL-P2P.md). `safe` should need neither, but we have not run it on unmodified cards yet.
+Both modes gave the same words in every run, and on our cards `full` is about 1 % faster, compared with unmodified cards probably about 4 %: [MEASUREMENTS](MEASUREMENTS.md#two-ways-between-the-cards). Only the place of the mailboxes differs: in system RAM, or in the memory of the card that receives. `full` needs [all 32 GB visible](FULL-BAR.md) and [another kernel](KERNEL-P2P.md). `safe` should need neither, but we have not run it on unmodified cards yet.
 
 The script looks for free MI50s itself, picks two and prints which ones. To choose them yourself, list their ids with `for f in /sys/class/drm/card*/device/unique_id; do echo "GPU-$(cat $f)"; done` and put two of them in front: `MODELS=$HOME/models ROCR_VISIBLE_DEVICES=GPU-<id>,GPU-<id> scripts/start.sh safe`. The chat server always uses two cards, also when four are free.
 

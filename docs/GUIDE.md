@@ -497,4 +497,4 @@ The script reads every value back. If the fan chip is off by more than 3 of 255 
 
 ---
 
-**This is already the full speed.** In our own setup the cards write directly into each other, with other firmware and another kernel. That is about 1 % faster, see [MEASUREMENTS](MEASUREMENTS.md#two-ways-between-the-cards).
+**This is already close to the full speed.** In our own setup the cards write directly into each other, with other firmware and another kernel. That is about 1 % faster than mode `safe` on the same cards, and probably about 4 % faster than `safe` on unmodified ones, see [MEASUREMENTS](MEASUREMENTS.md#two-ways-between-the-cards).

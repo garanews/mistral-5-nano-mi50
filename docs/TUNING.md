@@ -21,7 +21,7 @@
 | ✅ | Smaller packets between the cards, BF16 instead of FP32 | +5 % |
 | ✅ | Spread attention over more compute units (only medium and long prompts) | +38 to +70 % |
 
-² That was before the kernels sent their results themselves. Today mode `safe` also goes through system RAM and is about 1 % slower than `full`.
+² That was before the kernels sent their results themselves. Today mode `safe` also goes through system RAM and is about 1 % slower than `full` on our cards.
 
 **The night to 22 December, together +37 %**
 
@@ -135,7 +135,7 @@ Measured on Oktay's machine with four MI50 at 150 W. **Preliminary:** one of the
 | ✅ | Server ready after start, weights loaded in parallel | 205 s | 90 s |
 | ✅ | A limit for thinking, 8,192 tokens (`THINK_LIMIT`): benchmark tasks that end without an answer ² | 24 of 524 | 0 of 524 |
 
-² Measured on 22 December with the build of that day, on 524 tasks from HumanEval+, IFBench and LongBench v2, without randomness, cut off at 16,384 tokens. We repeated only the tasks that had needed more than 8,192 tokens. In four of them the answer then repeats itself until the cut-off. With the randomness Mistral recommends, we have not seen such a loop so far (48 attempts on the 24 hardest tasks).
+² Measured on 22 December with the build of that day, on 524 tasks from HumanEval+, IFBench and LongBench v2, without randomness, cut off at 16,384 tokens. We repeated only the tasks that had needed more than 8,192 tokens. In four of them the answer then repeats itself until the cut-off. With the randomness Mistral recommends, we have not seen such a loop, neither in 48 attempts on the 24 hardest tasks nor in the 1,572 answers of the [benchmark](BENCHMARK.md).
 
 ## What did not work
 

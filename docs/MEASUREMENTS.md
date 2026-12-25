@@ -51,6 +51,8 @@ The cards can exchange their results through system RAM (`safe`), or write them 
 
 **The largest difference is 1.2 %,** and both write the same words. Two things made that possible: the kernels fetch everything else before they wait for the other card, and while reading, the copy engine fetches the other card's half from RAM while the compute units keep working. Before that, `safe` was up to 10 % slower.
 
+**On unmodified cards expect a little less.** Our cards show all 32 GB over PCIe, with the original firmware it is only 16 GB. As far as we can tell from its source, ROCm then keeps the start data of our kernels in system RAM instead of on the card. We imitated this on our cards with `ROC_ENABLE_LARGE_BAR=0`, on 25 December, three prompts, two runs each: the same words, reading unchanged, **writing 3.5 % slower, and 2.7 % slower with guessing.** We have not run this build with the original firmware itself.
+
 Both runs used our cards with the new firmware. `safe` should need nothing of what that firmware or the kernel change, but we have not run it on unmodified cards.
 
 ## Energy
@@ -112,4 +114,4 @@ On 22 December two AI models, GPT-6.3 Astra and Claude Opus 5.5, compared answer
 
 ## Public benchmark
 
-Not run yet for this version.
+HumanEval+ 93.5 %, IFBench 74.2 %, averages of three passes. All numbers: [BENCHMARK.md](BENCHMARK.md).

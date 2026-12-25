@@ -1,6 +1,6 @@
 # Direct writes, step 1: all 32 GB visible over PCIe (VBIOS, BIOS, boot options)
 
-> **You have two cards? Then you do not need this page.** The [guide](GUIDE.md) should give you about the same speed without flashing anything: 1 % less on our cards, not yet run on unmodified ones. This page is for people who want to try four cards, or other programs that need the full window. The steps were done on Felix's machine with two cards.
+> **You have two cards? Then you do not need this page.** The [guide](GUIDE.md) should give you almost the same speed without flashing anything: 1 % less on our cards, [probably about 4 % less](MEASUREMENTS.md#two-ways-between-the-cards) on unmodified ones, where we have not run it yet. This page is for people who want to try four cards, or other programs that need the full window. The steps were done on Felix's machine with two cards.
 >
 > **Four cards do not fit on our board:** its CPU has only 16 lanes. So the steps below show how it went with two cards on this one board. Oktay's machine with four cards is a server board with other processors. What it needed is not written down here yet.
 
@@ -9,7 +9,7 @@
 > - **A failed or unsuitable flash can make a card unusable for good.**
 > - **If a card no longer responds after a flash, we have no tested way to save it.** The only way left would be an external programmer clipped to the flash chip. We have never done that.
 > - A wrong boot option can make your disks disappear until the next reboot.
-> - With two cards, this page and the [next one](KERNEL-P2P.md) together make our engine about 1 % faster. With four cards nobody has measured yet whether they are needed.
+> - With two cards, this page and the [next one](KERNEL-P2P.md) together should make our engine about 4 % faster than on unmodified cards ([how we know](MEASUREMENTS.md#two-ways-between-the-cards)). With four cards nobody has measured yet whether they are needed.
 > - Have your way back ready **before** you flash: the original ROM of **each** card, on another machine, with its checksum.
 >
 > You do this at your own risk. If you are not sure, stay with the [guide](GUIDE.md).
