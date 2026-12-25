@@ -13,7 +13,7 @@ Does the speed cost quality? We ran 524 public tasks three times on two MI50, on
 | IFBench (following instructions exactly) | 300 | 224 / 228 / 216 | **74.2 %** | 70 to 78 |
 | LongBench v2, our selection (long texts) ² | 60 | 36 / 36 / 38 | **61.1 %** | 50 to 72 |
 
-¹ How far the average could move with other tasks of the same kind.<br>² 60 of the shorter texts, 10,421 to 60,181 tokens long. **Not comparable with the published LongBench v2 scores,** which use all texts.
+¹ How far the average could move with other tasks of the same kind, [how we calculate it](../tools/benchmark/README.md#what-is-in-the-folder).<br>² 60 of the shorter texts, 10,421 to 60,181 tokens long. **Not comparable with the published LongBench v2 scores,** which use all texts.
 
 ## What the comparison says
 
@@ -31,10 +31,15 @@ Mistral's model card lists the precision of this model as 4 bit (MXFP4). The exp
 
 With randomness the build wrote **181 tokens per second** on average over 2.8 million tokens: 190 on programming, 181 on IFBench and 158 after the long texts. That is less than the 209 of our everyday questions without randomness, among other things because the fast search for the most likely token is then off. The tasks are also different ones. Reading the long texts ran at 2,201 tokens per second.
 
+## Repeat it
+
+The scripts, the answers and the calculation of the 95 % range are in [`tools/benchmark`](../tools/benchmark/README.md). You can score our answers without any MI50, or ask your own server.
+
 ## How we ran it
 
 - Two MI50 at 150 W each, mode `safe`, through the chat server, one request at a time.
-- Thinking level `low`, temperature 1.0, top-p 1.0, min-p 0.005, as Mistral recommends. Seeds 101, 102 and 103.
+- **Without a coding tool such as [Mistral Vibe](https://github.com/mistralai/mistral-vibe).** One question, one answer: the model could not run its own code, see the error and try again. That is on purpose. We wanted to test the model on this build, not a tool around it, and HumanEval+ and IFBench are usually run this way, so the values can be compared. With such a tool the programming score would probably be higher.
+- Thinking level `low`, temperature 1.0, top-p 1.0, min-p 0.005, as Mistral recommends. The engine only keeps the 64 most likely tokens to choose from (top-k 64). Seeds 101, 102 and 103.
 - At most 16,384 tokens of thinking and 24,576 per answer. The limit for thinking took effect in 15 of 1,572 answers.
 - HumanEval+: the prompt "Please provide a self-contained Python script that solves the following problem in a markdown code block:", scored with EvalPlus. A task counts if it passes the original and the additional tests.
 - IFBench: the 300 single-turn prompts, scored with the official code, loose mode.

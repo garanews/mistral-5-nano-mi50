@@ -10,6 +10,7 @@ The build script downloads quartz and llama.cpp from their own sources. The mode
 | copying in the source stream, computing while the cards exchange, fetching a packet in one go, splitting the last step over all cards, 8-bit reading, the outline of the 4-bit weights, the half-wave layout of the last mixer step | ideas and in part code from pull request 48, commit `0d1a988`, by DByte308 | MIT |
 | `patches/kernel-0458.patch`, the two-line kernel change, also shown in [`docs/KERNEL-P2P.md`](docs/KERNEL-P2P.md) (`drivers/pci/p2pdma.c`) | the Linux kernel. The other kernel change is not in this repository: that page downloads it from the Linux source | GPL-2.0, like the file it changes, see [`LICENSES/GPL-2.0.txt`](LICENSES/GPL-2.0.txt) |
 | the switch `rbf16` (router weights in BF16): the check while loading, and reading four half values at once | idea and approach from [GCNStrata](https://github.com/0FL01/GCNStrata), `src/nemo/moe.hpp`, commit `fc05eea`. The lines are our own, but they were written with that file at hand | MIT |
+| `tools/benchmark/answers` | answers of Mistral 5 Nano to public test tasks. They can repeat parts of the tasks from [HumanEval+](https://github.com/evalplus/evalplus), [IFBench](https://github.com/allenai/IFBench) and [LongBench v2](https://huggingface.co/datasets/zai-org/LongBench-v2) | HumanEval MIT, HumanEval+ Apache 2.0, IFBench data ODC-BY 1.0 (it includes output of other models, which has its own terms), LongBench v2 Apache 2.0 |
 
 ## gfx906-quartz
 

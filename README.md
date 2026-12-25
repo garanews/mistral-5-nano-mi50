@@ -16,7 +16,7 @@
 
 *Recorded on Felix's two cards on 24 December 2026 and played back in real time. The question asks for a polite but firm email to a craftsman. Gray is the model thinking, then comes the answer. The large number is the average since the first token, the time also includes reading the question. All three write nearly the same text, with 351, 333 and 313 tokens. "First quartz" is this project's first two-card version of quartz, not the original. All three used the same model file with MXFP4 experts. llama.cpp kept the rest in BF16 and guessed no token ahead, this build has nearly all of the rest in Q8_0 and guesses one. Without guessing it is about four times as fast as llama.cpp, with it about five times.*
 
-We asked 30 everyday questions through the chat server, one after the other. It wrote 47,473 tokens in 227 seconds, reading the questions included: **209 tokens per second** without randomness. After a text of 180,000 tokens it still writes 152 tokens per second. The script and the questions are in [`tools`](tools), start with [`everyday.py`](tools/everyday.py), so you can repeat it.
+We asked 30 everyday questions through the chat server, one after the other. It wrote 47,473 tokens in 227 seconds, reading the questions included: **209 tokens per second** without randomness. With randomness, which is how the server answers unless you change it, it wrote **181 tokens per second** over 2.8 million tokens of [public tests](#public-benchmark). After a text of 180,000 tokens it still writes 152 tokens per second. The script and the questions are in [`tools`](tools), start with [`everyday.py`](tools/everyday.py), so you can repeat it.
 
 **This repository shows how to rebuild it, step by step:** cooling, power limit, engine, first answer. **You flash nothing, and your kernel stays as it is.** We have not run it on unmodified cards yet, because ours already had other firmware and another kernel ([details](docs/GUIDE.md)). There we expect writing to be about 3 % slower ([why](docs/MEASUREMENTS.md#two-ways-between-the-cards)). There is an engine for [four cards](#four-cards) in it too, so far as a program for measuring, without a chat server.
 
@@ -36,6 +36,15 @@ Two teams of AI agents, one on each side, wrote, compared and checked most of th
 The engine is [quartz](https://github.com/iacopPBK/gfx906-quartz). Its [pull request 48](https://github.com/iacopPBK/gfx906-quartz/pull/48) brought Mistral 5 Nano to four MI50s. We adapted it for two, wrote new kernels, and later took ideas from both sides back to four.
 
 > **⚠️ Do not start the original on two cards.** Its two-card path copies from card to card, and we could not rule out that one card reads from the other. On our machine such a read hung a card, and only the power button helped. In this build the two cards exchange their results through system RAM, and no card gets an address in the other one. A second mode for direct writes is in it too, but two cards do not need it: [how we checked its kernels](docs/SETUP.md#how-we-check-that-no-card-reads-from-the-other).
+
+## Public benchmark
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/quality-dark.svg">
+  <img src="docs/images/quality-light.svg" width="760" alt="Bar charts. HumanEval+: this build 93.5, original Mistral 5 Nano 93.9, DeepSeek V4.1 Flash 92.7 percent. IFBench: this build 74.2, between Grok 4.3 with 83.3 and Qwen3.5 35B with 72.5 percent.">
+</picture>
+
+Three passes over 524 public tasks, low thinking level, with the randomness Mistral recommends: **93.5 % on HumanEval+**, where [ModelDNA](https://modeldna.ai/blog/nemochonk-nano-pound-for-pound) measured 93.9 % for the original with high thinking, and **74.2 % on IFBench**, for which we found no other score of this model. The scores come from different test runs, so small gaps say nothing. [Settings, all numbers and limits](docs/BENCHMARK.md). The scripts and the answers are in [`tools/benchmark`](tools/benchmark/README.md), so you can check the scores without any MI50.
 
 ## The way through
 
@@ -97,15 +106,6 @@ Tokens per second in the check program, without randomness:
 The numbers are [preliminary](docs/MEASUREMENTS.md#four-cards). Nice to know: one of the four cards gives a wrong number now and then. We found no effect on our results, but cannot rule out a rare single error ([card test](docs/CARD-TEST.md)). A ready-made script with all switches for four cards will follow. **Do four cards need new firmware and another kernel?** We do not know yet. This engine still lets the cards write directly into each other's memory, and for that all 32 GB of every card have to be visible over PCIe. For two cards we have found a way through system RAM that is just as fast. We are now trying the same with four. Until that is measured, two pages describe how we opened the direct way on Felix's machine: **[all 32 GB over PCIe](docs/FULL-BAR.md)** (firmware, BIOS, boot options) and **[the kernel](docs/KERNEL-P2P.md)**. **A failed flash can destroy a card.** With two cards you do not need either page.
 
 Most kernels are shared by both engines. Where there were two solutions we measured both, and the better one usually went into both. A few help only on one side ([list](docs/TUNING.md)).
-
-## Public benchmark
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/quality-dark.svg">
-  <img src="docs/images/quality-light.svg" width="760" alt="Bar charts. HumanEval+: this build 93.5, original Mistral 5 Nano 93.9, DeepSeek V4.1 Flash 92.7 percent. IFBench: this build 74.2, between Grok 4.3 with 83.3 and Qwen3.5 35B with 72.5 percent.">
-</picture>
-
-Three passes over 524 public tasks, low thinking level, with the randomness Mistral recommends: **93.5 % on HumanEval+**, where [ModelDNA](https://modeldna.ai/blog/nemochonk-nano-pound-for-pound) measured 93.9 % for the original with high thinking, and **74.2 % on IFBench**, for which we found no other score of this model. The scores come from different test runs, so small gaps say nothing. With randomness it wrote 181 tokens per second. [Settings, all numbers and limits](docs/BENCHMARK.md).
 
 ## How it works
 
