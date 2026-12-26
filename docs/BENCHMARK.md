@@ -20,6 +20,8 @@ Does the speed cost quality? Between 24 and 26 December 2026 we ran 722 public t
 
 **GPQA Diamond.** The closest comparison we have: [ModelDNA](https://modeldna.ai/blog/nemochonk-nano-pound-for-pound) measured the original model at 90.4 %, also with high thinking and the randomness Mistral recommends. We get 91.0 %. **That is not better: the gap is smaller than the uncertainty.** ModelDNA does not say how many passes the value comes from, and the wording of the question can differ from ours. The value for DeepSeek V4.1 Flash comes from the same page.
 
+In 25 of our 792 answers the server ended the thinking after 49,152 tokens. 8 of them were right, 17 wrong. With more room the result could be higher, but not above 93.2 %. (Corrected on 26 December: this page first said that the limit was never reached.)
+
 **HumanEval+.** ModelDNA measured the original model at 93.9 %, with high thinking and the same randomness. We get 93.5 % with low thinking. DeepSeek V4.1 Flash is from there too. The test has become easy for good models: it would show serious damage, but not a small loss.
 
 **IFBench.** We found no published score for Mistral 5 Nano. The other values come from [Artificial Analysis](https://artificialanalysis.ai/methodology/intelligence-benchmarking), read on 25 December 2026 in the [BenchLeader table](https://www.benchleader.com/benchmarks/aa_ifbench). They are a selection, the highest value in that table is 83.3. The rules are close to ours: the official IFBench code, loose mode, a prompt only counts if every instruction in it is met. They use 294 prompts and five passes, we use 300 and three. Most entries in the chart are marked with a higher thinking level than ours.
@@ -45,7 +47,7 @@ The scripts, the answers (for GPQA only the results) and the calculation of the 
 - Two MI50 at 150 W each (GPQA: 110 W from question 17 of the third pass on), mode `safe`, through the chat server, one request at a time.
 - **Without a coding tool such as [Mistral Vibe](https://github.com/mistralai/mistral-vibe).** One question, one answer: the model could not run its own code, see the error and try again. That is on purpose. We wanted to test the model on this build, not a tool around it, and HumanEval+ and IFBench are usually run this way, so the values can be compared. With such a tool the programming score would probably be higher.
 - Thinking level `low`, for GPQA `high`. Temperature 1.0, top-p 1.0, min-p 0.005, as Mistral recommends. The engine only keeps the 64 most likely tokens to choose from (top-k 64). Seeds 101, 102 and 103, for GPQA 201 to 204.
-- At most 16,384 tokens of thinking and 24,576 per answer. The limit for thinking took effect in 15 of 1,572 answers. For GPQA 61,440 and 65,536, never reached.
+- At most 16,384 tokens of thinking and 24,576 per answer. The limit for thinking took effect in 15 of 1,572 answers. For GPQA we asked for 61,440 and 65,536, but the server always keeps a quarter of the whole for the part after the thinking. So the real limit for thinking was 49,152. It took effect in 25 of 792 answers, on 8 of the 198 questions.
 - GPQA Diamond: all 198 questions, the prompt of OpenAI's simple-evals, the order of the four choices drawn anew for each pass. The last "Answer: X" counts.
 - HumanEval+: the prompt "Please provide a self-contained Python script that solves the following problem in a markdown code block:", scored with EvalPlus. A task counts if it passes the original and the additional tests.
 - IFBench: the 300 single-turn prompts, scored with the official code, loose mode.

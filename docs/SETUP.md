@@ -22,7 +22,7 @@ The script looks for free MI50s itself, picks two and prints which ones. To choo
 | `PORT` | 8096 | |
 | `LISTEN` | 127.0.0.1 | another address opens the server to your network and needs `QZ_API_KEY_FILE`, a file with a key |
 | `TEMPERATURE` | 1.0 | |
-| `THINK_LIMIT` | 8192 | thinking stops after this many tokens and the answer begins. `-1` means no limit, `0` no thinking. Questions with pictures always stop at 1,000. A single request can set its own limit with `reasoning_budget_tokens` |
+| `THINK_LIMIT` | 8192 | thinking stops after this many tokens and the answer begins. `-1` means no limit, `0` no thinking. Questions with pictures always stop at 1,000. A single request can set its own limit with `reasoning_budget_tokens`. With a limit set, at least a quarter of the longest answer allowed (`max_tokens`) stays for the part after the thinking |
 | `POWER_LIMIT` | 150 | the highest limit in watts that `start.sh` accepts. It does not set the limit. Our cooling and all our tests are for 150 W |
 | `PYTHON` | python3 | another Python for the chat server, for example from a virtual environment. It needs `jinja2` |
 | `THREADS` | 7 | for loading and for pictures |
