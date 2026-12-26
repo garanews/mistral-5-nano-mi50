@@ -35,6 +35,7 @@ fetch() {   # url commit folder: exactly this commit, nothing else
 }
 fetch "$quartz_url" "$quartz_rev" "$out/quartz-src"
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/quartz-mi50.patch"
+git -C "$out/quartz-src" apply --whitespace=error "$here/patches/fast-sampling.patch"      # with randomness: the 64 candidates in one pass
 
 bin=$rocm/llvm/bin
 cc=$bin/clang++
