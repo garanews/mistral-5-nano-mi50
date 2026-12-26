@@ -1,6 +1,6 @@
 # Direct writes, step 2: the kernel and mode `full`
 
-> **You have two cards? Then you do not need this page.** The [guide](GUIDE.md) should give you almost the same speed with your normal kernel: 1 % less on our cards, [probably about 4 % less](MEASUREMENTS.md#two-ways-between-the-cards) on unmodified ones, where we have not run it yet.
+> **You have two cards? Then you do not need this page.** The [guide](GUIDE.md) should give you almost the same speed with your normal kernel: 1 % less on our cards, [probably about 4 % less](MEASUREMENTS.md#two-ways-between-the-cards) on unmodified ones, which we do not have.
 
 > ## ⚠️ Writing is fine, reading hangs the card
 >

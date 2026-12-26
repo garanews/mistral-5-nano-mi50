@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts the chat server (OpenAI-compatible). Usage: MODELS=/path/to/models scripts/start.sh [--cards 2] [safe|full]
-#   safe  the cards exchange their results through system RAM. Made to run without flashing and without a special kernel (not yet run on unmodified cards).
+#   safe  the cards exchange their results through system RAM. Runs without flashing and without a special kernel.
 #   full  each card writes directly into the other one. Needs other firmware and another kernel (docs/FULL-BAR.md), brings about 1 % with two cards.
 # It finds the free MI50s by itself and says which ones it takes. To choose them: ROCR_VISIBLE_DEVICES=GPU-<id>,GPU-<id>
 set -euo pipefail

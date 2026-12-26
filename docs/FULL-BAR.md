@@ -1,6 +1,6 @@
 # Direct writes, step 1: all 32 GB visible over PCIe (VBIOS, BIOS, boot options)
 
-> **You have two cards? Then you do not need this page.** The [guide](GUIDE.md) should give you almost the same speed without flashing anything: 1 % less on our cards, [probably about 4 % less](MEASUREMENTS.md#two-ways-between-the-cards) on unmodified ones, where we have not run it yet. This page is for people who want to try four cards, or other programs that need the full window. The steps were done on Felix's machine with two cards.
+> **You have two cards? Then you do not need this page.** The [guide](GUIDE.md) should give you almost the same speed without flashing anything: 1 % less on our cards, [probably about 4 % less](MEASUREMENTS.md#two-ways-between-the-cards) on unmodified ones, which we do not have. This page is for people who want to try four cards, or other programs that need the full window. The steps were done on Felix's machine with two cards.
 >
 > **Four cards do not fit on our board:** its CPU has only 16 lanes. So the steps below show how it went with two cards on this one board. Oktay's machine with four cards is a server board with other processors. What it needed is not written down here yet.
 
@@ -28,7 +28,7 @@ Our way there has three pieces, and their order matters:
 
 **Our board:** ASUS PRIME Z270-A, BIOS 1302, i7-7700, 64 GB RAM, classic BIOS boot (CSM on) with GRUB, Proxmox with kernel 7.0.14-31. Other boards may behave differently. Some may work with -111 and Above 4G Decoding on. We cannot tell you which.
 
-Run all commands as root **on the host**, not in the container. Only the engine itself runs in the container, as in the guide. This page comes from our first repository, [mi50-lab](https://github.com/mi50-lab/mi50-lab), and describes the order we recommend today. We did not do every step in this order ourselves, and we say where. Our cards are at `0000:03:00.0` and `0000:06:00.0`. Replace these with your addresses.
+Run all commands as root **on the host**, not in the container. Only the engine itself runs in the container, as in the guide. This page comes from our first repository, [flash-next-mi50](https://github.com/mi50-lab/flash-next-mi50), and describes the order we recommend today. We did not do every step in this order ourselves, and we say where. Our cards are at `0000:03:00.0` and `0000:06:00.0`. Replace these with your addresses.
 
 ## First check: is this for you?
 
@@ -570,6 +570,6 @@ We have written the **new** firmware in exactly this state, but not the original
 
 On its own, probably little: `safe` does not use the larger window. Oktay measured +7.4 % with other software after the flash, probably from the larger window: with it switched off, the gain was gone. On Felix's machine this step was not measured separately.
 
-**If the flash tool cannot open a card:** this happened to us once, because we had flashed before turning Above 4G Decoding off. How we got the card back is in [mi50-lab](https://github.com/mi50-lab/mi50-lab/blob/main/docs/WHAT-DID-NOT-WORK.md#how-we-got-our-first-card-back). It is a record of our machine, not a recipe.
+**If the flash tool cannot open a card:** this happened to us once, because we had flashed before turning Above 4G Decoding off. How we got the card back is in [flash-next-mi50](https://github.com/mi50-lab/flash-next-mi50/blob/main/docs/WHAT-DID-NOT-WORK.md#how-we-got-our-first-card-back). It is a record of our machine, not a recipe.
 
 Next: [the kernel](KERNEL-P2P.md).

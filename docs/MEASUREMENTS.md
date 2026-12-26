@@ -35,6 +35,23 @@ With guessing switched on, reading is about 1 % slower (2,287 and 2,281), becaus
 
 **Long texts through the server:** 180,447 tokens read at 1,791 tokens per second, then written at 152. The whole request took 104 seconds. A new question about a 14,000-token text it already knows starts after 0.9 instead of 6.2 seconds, with the same answer as without that memory.
 
+## With randomness
+
+The server draws its words with the randomness Mistral recommends (temperature 1.0, min-p 0.005) unless you change it. For that it needs the 64 most likely tokens of every step. Until 26 December this took a slower search than the one without randomness. Then [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/2) sent a better way: the fast search already finds the largest value in each of 256 parts, and the 64th largest of these is a safe lower limit. One more pass over the row then finds all candidates.
+
+We measured it on our cards the same evening, mode `safe`, 150 W, both ways in the same program, tokens per second:
+
+| Written after | Plain, before | Plain, now | Guessing, before | Guessing, now |
+|---|---:|---:|---:|---:|
+| short question, 40 tokens | 157 | 170 | 164 | **188** |
+| operating log, 6,099 tokens | 150 | 162 | 186 | **212** |
+| program code, 6,128 tokens | 151 | 161 | 173 | **195** |
+| long text, 28,000 tokens | 140 | 150 | 162 | **179** |
+
+1,024 tokens each, 512 after the long text. "Guessing" means one token guessed ahead, as the server does. **Through the server,** the 30 everyday questions with randomness went from 176 to **200 tokens per second**, reading included (42,150 tokens, one run each). We stopped the answers at 4,096 tokens there, which cut two of them off. `tools/everyday.py --seed 101` asks the same way with a higher limit.
+
+**The words stay the same** for the same seed, in every one of these runs and in all 30 answers. We also compared 6,900 rows of candidates from the new way with an exact sort: no difference. If too many candidates fall into one group, the step uses the former kernel. After a short question that is rare. After the 28,000 tokens it happened in about one of five steps per card, which is probably why the gain is smaller there. We forced this way out as well, with the same words.
+
 ## Two ways between the cards
 
 The cards can exchange their results through system RAM (`safe`), or write them directly into each other's memory (`full`), which needs [other firmware](FULL-BAR.md) and [another kernel](KERNEL-P2P.md). The same build, the same cards, one after the other in the same night:
@@ -51,9 +68,9 @@ The cards can exchange their results through system RAM (`safe`), or write them 
 
 **The largest difference is 1.2 %,** and both write the same words. Two things made that possible: the kernels fetch everything else before they wait for the other card, and while reading, the copy engine fetches the other card's half from RAM while the compute units keep working. Before that, `safe` was up to 10 % slower.
 
-**On unmodified cards expect a little less.** Our cards show all 32 GB over PCIe, with the original firmware it is only 16 GB. As far as we can tell from its source, ROCm then keeps the start data of our kernels in system RAM instead of on the card. We imitated this on our cards with `ROC_ENABLE_LARGE_BAR=0`, on 25 December, three prompts, two runs each: the same words, reading unchanged, **writing 3.5 % slower, and 2.7 % slower with guessing.** We have not run this build with the original firmware itself.
+**On unmodified cards expect a little less.** Our cards show all 32 GB over PCIe, with the original firmware it is only 16 GB. As far as we can tell from its source, ROCm then keeps the start data of our kernels in system RAM instead of on the card. We imitated this on our cards with `ROC_ENABLE_LARGE_BAR=0`, on 25 December, three prompts, two runs each: the same words, reading unchanged, **writing 3.5 % slower, and 2.7 % slower with guessing.** We have not run this build with the original firmware ourselves.
 
-Both runs used our cards with the new firmware. `safe` should need nothing of what that firmware or the kernel change, but we have not run it on unmodified cards.
+Both runs used our cards with the new firmware. `safe` needs nothing of what that firmware or the kernel change: [the first independent rebuild](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1) ran on unmodified cards with a stock kernel.
 
 ## Energy
 

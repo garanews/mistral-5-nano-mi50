@@ -36,6 +36,8 @@ On two cards this brought writing from 168 to 173 tokens per second, from 214 to
 
 Not everything worked. Two of the shortened kernels were faster on their own, but made no difference in the whole model. In the largest reading kernel two rebuilds were even slower. We think that power is the limit there, not code: the kernel already does about three quarters of the calculations that the same card manages at 150 W when it only calculates and never touches its memory.
 
+**The first change from outside.** On 26 December garanews rebuilt the engine on two unmodified cards, and sent an improvement along with the report. It was written together with Claude, like most of our own code. Our build gave exactly the same machine code, and on our cards writing with randomness became 13 to 15 % faster, with the same words. We knew that randomness cost speed, but we had measured almost everything without it.
+
 **What the checks caught.** Five examples:
 - One new kernel should have given exactly the same bits as before and did not, although its C++ looked the same. The compiler had swapped two summands for some of the values, and that rounds differently. We found it because we compared the bits of the output, not by reading. Now the order is written out in the code.
 - In another kernel up to 62 threads wrote to the same place in local memory. Astra pointed out that this was a data race. With separate places the kernel was correct, but still slower than the old one, so it is not in this build.

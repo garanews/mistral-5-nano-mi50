@@ -34,7 +34,7 @@ Mistral's model card lists the precision of this model as 4 bit (MXFP4). The exp
 
 ## Speed during the benchmark
 
-With randomness the build wrote **181 tokens per second** on average over the 2.8 million tokens of the three tests with low thinking: 190 on programming, 181 on IFBench and 158 after the long texts. That is less than the 209 of our everyday questions without randomness, among other things because the fast search for the most likely token is then off. The tasks are also different ones. Reading the long texts ran at 2,201 tokens per second.
+With randomness the build wrote **181 tokens per second** on average over the 2.8 million tokens of the three tests with low thinking: 190 on programming, 181 on IFBench and 158 after the long texts. That is less than the 209 of our everyday questions without randomness, among other things because the fast search for the most likely token was off with randomness. [That has changed since](MEASUREMENTS.md#with-randomness), so expect more speed now. The tasks are also different ones. Reading the long texts ran at 2,201 tokens per second.
 
 GPQA: 174 tokens per second in the first two passes, 2.4 million tokens. Its answers are longer, up to 49,453 tokens, and the longer the answer, the slower the writing. Nearly all of the other two passes ran at a limit of 110 W per card instead of 150, for less heat and power at night. The last pass, all of it at 110 W, wrote 158 tokens per second.
 

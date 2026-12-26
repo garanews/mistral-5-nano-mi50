@@ -4,7 +4,7 @@
 
 ✅ in this build · ❌ tried and left out · ⬜ not built yet
 
-**Do not add the percentages up.** Each one compares with the version right before it, or with the reference of that hour. Some later kernels replace earlier ones. All values come from our own cards, without randomness, and most from two or three runs. Below about 1 % the position of a kernel in memory matters as much as its code: we moved unchanged kernels around and got differences of up to 3 % between two builds. Names in `code` are the switches in the source, many of them are German.
+**Do not add the percentages up.** Each one compares with the version right before it, or with the reference of that hour. Some later kernels replace earlier ones. Unless a line says otherwise, all values come from our own cards, without randomness, and most from two or three runs. Below about 1 % the position of a kernel in memory matters as much as its code: we moved unchanged kernels around and got differences of up to 3 % between two builds. Names in `code` are the switches in the source, many of them are German.
 
 ## Writing on two cards
 
@@ -28,7 +28,7 @@
 | | Change | Switch | Effect |
 |---|---|---|---:|
 | ✅ | Experts load the next weights while they are still computing | `vdownlds` | +5.1 % |
-| ✅ | Spread the search for the most likely token over 64 workgroups (only without randomness) | `argmax64` | +4.0 to 4.4 % |
+| ✅ | Spread the search for the most likely token over 64 workgroups (at first only without randomness, [since 26 December](#writing-on-two-cards) always) | `argmax64` | +4.0 to 4.4 % |
 | ✅ | Load weights ahead of time | `vgemv` | +3.8 % |
 | ✅ | Expert part in 7 instead of 13 kernel starts, three steps | | +0.8 to 3.1 % each |
 | ✅ | A smaller vocabulary, only for guessing | `dhead` | +2.7 % |
@@ -78,6 +78,8 @@ The rest of that night went into shorter machine code. It started with [a questi
 | ✅ | Keep the search over 64 workgroups when sampling, and take its 256 partial winners as a threshold: one more pass finds the 64 candidates, instead of a radix select that reads the row up to five times | `top64` | +12 %, after 22,000 tokens +10 % |
 
 The words stay the same for the same seed: 24 of 24 runs of `nemochonk-tp2` (6 of them with the way out forced), and 33 of 33 HumanEval+ answers (18,794 tokens) through the server. `check_top` in `tests/nemochonk-tp2.cpp` found the exact candidates in every row it checked. If more than 16 candidates fall into one workgroup, the step uses the former kernel. `QZ_TOP64_CAP=2` forces that way out, for tests.
+
+This came from [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/2), the first improvement from outside. On our cards, at 150 W, it brought 13 to 15 % with one token guessed ahead and 7 to 8 % without, after 28,000 tokens 11 and 7 %: [MEASUREMENTS](MEASUREMENTS.md#with-randomness).
 
 ## Reading on two cards
 

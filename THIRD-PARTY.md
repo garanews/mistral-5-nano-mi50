@@ -5,6 +5,7 @@ The build script downloads quartz and llama.cpp from their own sources. The mode
 | Part | Based on | Licence |
 |---|---|---|
 | `patches/quartz-mi50.patch` | [gfx906-quartz](https://github.com/iacopPBK/gfx906-quartz), commit `ab957c0` from pull request 48 by DByte308 | MIT |
+| `patches/fast-sampling.patch` | written by [garanews](https://github.com/garanews) for this project, [pull request 2](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/2) | MIT |
 | `tools/link-check.cpp` | the write kernel and the message format of our exchange, built on gfx906-quartz | MIT |
 | `image/nano-image.cpp` | uses and is compiled together with `tools/mtmd` from [llama.cpp](https://github.com/ggml-org/llama.cpp), commit `a537382` | MIT |
 | copying in the source stream, computing while the cards exchange, fetching a packet in one go, splitting the last step over all cards, 8-bit reading, the outline of the 4-bit weights, the half-wave layout of the last mixer step | ideas and in part code from pull request 48, commit `0d1a988`, by DByte308 | MIT |

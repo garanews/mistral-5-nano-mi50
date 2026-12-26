@@ -4,9 +4,9 @@ At the end of this page Mistral 5 Nano answers on your two MI50s. You do not fla
 
 **What we have tested, and what not**
 
-- The cooling, the power limit, the emergency shutdown and the container come from our first repository, [mi50-lab](https://github.com/mi50-lab/mi50-lab). We use our own versions of them every day. The cleaned-up files in this repository ran once, see step 5.
+- The cooling, the power limit, the emergency shutdown and the container come from our first repository, [flash-next-mi50](https://github.com/mi50-lab/flash-next-mi50). We use our own versions of them every day. The cleaned-up files in this repository ran once, see step 5.
 - **We built the engine once more in an empty Ubuntu 24.04** on another computer, with exactly the commands from step 8. It took six minutes, and all kernels were the checked ones. That computer has no MI50, so it could not start the model.
-- The engine has run this way (mode `safe`) on our cards on 24 December 2026. **It has never run on unmodified cards:** ours already had the new VBIOS and our own kernel, only the direct access between the cards was switched off. We expect it to work with the original VBIOS and a stock kernel, because it sends everything through system RAM. We also expect about the same speed: we compared the two firmware files, and clocks, power limits and memory timings are the same in both. If you try it there, please open an issue and say how it went, also if it failed.
+- The engine has run this way (mode `safe`) on our cards on 24 December 2026. **We could not test unmodified cards ourselves:** ours already had the new VBIOS and our own kernel, only the direct access between the cards was switched off. On 26 December somebody else rebuilt it with the original VBIOS and a stock kernel, and it worked: [issue 1](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1). We expect about the same speed: we compared the two firmware files, and clocks, power limits and memory timings are the same in both. If you try it there, please open an issue and say how it went, also if it failed.
 
 Words used here: the *host* is the machine with the cards. `t/s` means tokens per second. *Reading* is processing your prompt, *writing* is generating the answer.
 
@@ -401,6 +401,8 @@ All values at 150 W per card, in t/s, without randomness:
 | after 14,023 tokens | 2,312 | 160 | 220 |
 
 Through the server, the 30 questions of `tools/everyday.py` gave 209 tokens per second. **You can repeat that** with the server running: `tools/everyday.py`, as in step 12. **The speeds in the table** come from another program, and for that one the server has to be stopped: `MODELS=$HOME/models tools/measure.sh`. The last column of its table says whether your cards wrote the same words as ours. Without randomness they should, so this is also a test of your build and your cards.
+
+With randomness, as the server answers by default, the same 30 questions gave 200 tokens per second: `tools/everyday.py --seed 101`.
 
 Your numbers will differ with your text. [MEASUREMENTS](MEASUREMENTS.md) says what we measured and how.
 

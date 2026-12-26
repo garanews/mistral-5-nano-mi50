@@ -16,9 +16,9 @@
 
 *Recorded on Felix's two cards on 24 December 2026 and played back in real time. The question asks for a polite but firm email to a craftsman. Gray is the model thinking, then comes the answer. The large number is the average since the first token, the time also includes reading the question. All three write nearly the same text, with 351, 333 and 313 tokens. "First quartz" is this project's first two-card version of quartz, not the original. All three used the same model file with MXFP4 experts. llama.cpp kept the rest in BF16 and guessed no token ahead, this build has nearly all of the rest in Q8_0 and guesses one. Without guessing it is about four times as fast as llama.cpp, with it about five times.*
 
-We asked 30 everyday questions through the chat server, one after the other. It wrote 47,473 tokens in 227 seconds, reading the questions included: **209 tokens per second** without randomness. With randomness, which is how the server answers unless you change it, it wrote **181 tokens per second** over 2.8 million tokens of [public tests](#public-benchmark). After a text of 180,000 tokens it still writes 152 tokens per second. The script and the questions are in [`tools`](tools), start with [`everyday.py`](tools/everyday.py), so you can repeat it.
+We asked 30 everyday questions through the chat server, one after the other. It wrote 47,473 tokens in 227 seconds, reading the questions included: **209 tokens per second** without randomness. With randomness, which is how the server answers unless you change it, the same questions run at **200 tokens per second**. The 2.8 million tokens of our [public tests](#public-benchmark) ran at 181, that was before [a faster search](docs/MEASUREMENTS.md#with-randomness). After a text of 180,000 tokens it still writes 152 tokens per second. The script and the questions are in [`tools`](tools), start with [`everyday.py`](tools/everyday.py), so you can repeat it.
 
-**This repository shows how to rebuild it, step by step:** cooling, power limit, engine, first answer. **You flash nothing, and your kernel stays as it is.** We have not run it on unmodified cards yet, because ours already had other firmware and another kernel ([details](docs/GUIDE.md)). There we expect writing to be about 3 % slower ([why](docs/MEASUREMENTS.md#two-ways-between-the-cards)). There is an engine for [four cards](#four-cards) in it too, so far as a program for measuring, without a chat server.
+**This repository shows how to rebuild it, step by step:** cooling, power limit, engine, first answer. **You flash nothing, and your kernel stays as it is.** Ours already had other firmware and another kernel, so we could not test that ourselves ([details](docs/GUIDE.md)). [Somebody else did](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1), and it worked. On such cards we expect writing to be about 3 % slower ([why](docs/MEASUREMENTS.md#two-ways-between-the-cards)). There is an engine for [four cards](#four-cards) in it too, so far as a program for measuring, without a chat server.
 
 | | Felix's machine | Oktay's machine |
 |---|---|---|
@@ -89,10 +89,10 @@ Tokens per second in the check program, without randomness:
 | 180,000 tokens, through the server | 1,791 | – | 152 |
 
 - **The text matters.** The engine guesses one token ahead and checks it together with the next one. How often the guess is right depends on the text.
-- **With randomness it is slower,** among other things because the fast search for the most likely token is then off. Over the 1,572 answers with low thinking in the [benchmark](docs/BENCHMARK.md) it wrote 181 tokens per second on average.
+- **With randomness it is a little slower,** because the words have to be drawn. Since 26 December the difference is small: [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/2) found a faster way to pick the candidates. Our 30 everyday questions went from 176 to **200 tokens per second** with it, with the same answers. The [benchmark](docs/BENCHMARK.md) is from before, 181 tokens per second on average.
 - **Power:** about 150 W per card and 480 W at the wall for the whole computer, while writing and while reading. That is **0.69 Wh for 1,000 written tokens** and 0.06 Wh for 1,000 read ones: [MEASUREMENTS](docs/MEASUREMENTS.md#energy).
 - **A second question about the same 14,000-token text** starts after 0.9 instead of 6.2 seconds.
-- **We know of no independent rebuild yet.** If you try it, please open an issue and say how it went, also if it failed.
+- **There is a first independent rebuild,** on two unmodified MI50 with a stock kernel: [issue 1](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1). If you try it, please open an issue and say how it went, also if it failed.
 
 ## Four cards
 
