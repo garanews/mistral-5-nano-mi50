@@ -1,0 +1,346 @@
+diff --git a/quartz/arch/nemochonk/nc_model.cpp b/quartz/arch/nemochonk/nc_model.cpp
+index f99ad31..50a9d09 100644
+--- a/quartz/arch/nemochonk/nc_model.cpp
++++ b/quartz/arch/nemochonk/nc_model.cpp
+@@ -3,6 +3,7 @@
+ #include "core/prefix_cache.h"
+ #include "pixtral_stream.h"
+ #include "nc_engine.h"
++#include "nc_park.h"
+ #include "qz_names.h"
+ 
+ #include <atomic>
+@@ -18,6 +19,8 @@ namespace {
+ struct nc_ctx final : qz_ctx {
+     nc::nc_engine engine;
+     qz_pcache prefix;
++    nc::parked ram;        // the other conversations, QZ_NANO_RAM_MIB
++    int read_rows = 0;     // prompt rows of the conversation on the cards
+     std::string model_name;
+     std::atomic<int> aborted{0};
+     bool broken = false;   // engine thread only: a failed exchange or kernel, nothing runs after it
+@@ -65,6 +68,12 @@ struct nc_ctx final : qz_ctx {
+     }
+ #endif
+ 
++    static void checked(hipError_t e) {
++        if (e == hipSuccess) return;
++        fprintf(stderr, "park: %s\n", hipGetErrorString(e));
++        throw nc::nc_error{};
++    }
++
+     void init_prefix() {
+         if (engine.C[0].recr_slab_bytes == 0) return;
+         qz_blob recr{};
+@@ -79,7 +88,19 @@ struct nc_ctx final : qz_ctx {
+         }
+         hipStream_t streams[QZ_NC_MAX] = {};
+         for (int c = 0; c < nc::nc_engine::TP; ++c) streams[c] = engine.C[c].st;
+-        prefix.init(blobs, 16, streams, nc::nc_engine::TP);
++        prefix.init(blobs, getenv("QZ_NANO_RAM_MIB") ? 32 : 16, streams, nc::nc_engine::TP);
++        const char * mib = getenv("QZ_NANO_RAM_MIB");
++        if (!mib || atoll(mib) <= 0) return;
++        std::vector<nc::parked::span> tables[QZ_NC_MAX];
++        for (int c = 0; c < nc::nc_engine::TP; ++c) {
++            auto & K = engine.C[c];
++            for (size_t il = 0; il < K.kc.size(); ++il) {
++                if (K.kc[il]) tables[c].push_back({(char *) K.kc[il], engine.hp.head_dim * sizeof(__half)});
++                if (K.vc[il]) tables[c].push_back({(char *) K.vc[il], engine.hp.head_dim * sizeof(__half)});
++                if (K.ikc[il]) tables[c].push_back({(char *) K.ikc[il], engine.hp.idx_head_dim * sizeof(__half)});
++            }
++        }
++        ram.init((size_t) atoll(mib) << 20, tables, prefix, checked);
+     }
+ 
+     ~nc_ctx() override {
+@@ -118,6 +139,7 @@ struct nc_ctx final : qz_ctx {
+             // The cached prompt may hold ids whose rows change now.
+             rows_next = 0;
+             prefix.drop();
++            ram.clear();
+             if (reset) *reset = 1;
+         }
+         const int at = rows_next;
+@@ -290,6 +312,18 @@ struct nc_ctx final : qz_ctx {
+                     if (sn.pos <= 0 || sn.pos > common || sn.pos >= n_prompt) continue;
+                     if (!best || sn.pos > best->pos) best = &sn;
+                 }
++                if (ram.on()) {
++                    // Another conversation is about to overwrite rows that were read for this one: keep them.
++                    // What only the answer added is not worth a copy, the next prompt rarely repeats it.
++                    const bool out = read_rows - (best ? best->pos : 0) >= nc::parked::WORTH && ram.park(prefix, checked);
++                    if (out) best = nullptr;
++                    int rows = 0;
++                    nc::parked::entry * back = ram.find(pkeys, rows);
++                    if (back && rows > (best ? best->pos : 0)) {
++                        best = ram.restore(*back, rows, out && back == ram.newest(), prefix, checked);
++                        if (!best) throw nc::nc_error{};
++                    }
++                }
+                 if (best) {
+                     p_start = best->pos;
+                     prefix.forget_past(p_start);
+@@ -313,7 +347,14 @@ struct nc_ctx final : qz_ctx {
+ #endif
+             // With snapshots at the chunk ends, a prompt resumed off the grid returns to it first.
+             for (int p0 = p_start, m; p0 < n_prompt; p0 += m) {
+-                if (aborted.load()) { prefix.drop(); return finish(2); }
++                if (aborted.load()) {      // the state is that of row p0: what was read stays usable
++                    if (prefix.slots.empty()) return finish(2);
++                    prefix.keys.assign(pkeys.begin(), pkeys.begin() + p0);
++                    prefix.forget_past(p0);
++                    if (p0 > p_start) prefix.take(p0);
++                    read_rows = p0;
++                    return finish(2);
++                }
+                 m = std::min(ends ? step - p0 % step : step, n_prompt - p0);
+                 const bool last = (p0 + m == n_prompt);
+                 next_tok = engine.forward_chunk(prompt + p0, m, p0, last, false, nullptr, true);
+@@ -325,6 +366,7 @@ struct nc_ctx final : qz_ctx {
+             if (!prefix.slots.empty()) {
+                 prefix.keys = pkeys;
+                 prefix.take(n_prompt);
++                read_rows = n_prompt;
+             }
+             const auto t1 = std::chrono::steady_clock::now();
+             st.prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+@@ -445,8 +487,8 @@ struct nc_ctx final : qz_ctx {
+                 }
+             }
+             if (!prefix.slots.empty()) {
+-                if (why == 2) prefix.drop();
+-                else if (cur_pos > n_prompt && !engine.use_four) prefix.take(cur_pos);
++                // An abort is seen between two steps, so the state is as complete as after a normal end.
++                if (cur_pos > n_prompt && !engine.use_four) prefix.take(cur_pos);
+             }
+             const auto t2 = std::chrono::steady_clock::now();
+             st.decode_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+diff --git a/quartz/arch/nemochonk/nc_park.h b/quartz/arch/nemochonk/nc_park.h
+new file mode 100644
+index 0000000..350252b
+--- /dev/null
++++ b/quartz/arch/nemochonk/nc_park.h
+@@ -0,0 +1,200 @@
++// Conversations in host memory. The cards hold one conversation. When another one is about to
++// overwrite it, its K/V rows and its snapshots go to pinned memory, and come back when it returns.
++// Copies happen only between requests, never while a token is computed.
++#pragma once
++
++#include "core/prefix_cache.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cstring>
++#include <vector>
++
++namespace nc {
++
++class parked {
++public:
++    static constexpr int ROWS = 4096;      // rows per block
++    static constexpr int WORTH = 1024;     // fewer prompt rows than this are read again faster than they are managed
++    struct span { char * live; size_t row; };                       // one table: bytes per position
++    struct entry {
++        std::vector<uint64_t> keys;
++        std::vector<int> blocks;
++        std::vector<qz_pcache::slot> snaps;
++        unsigned long use = 0;
++        int deepest(int limit) const {
++            int best = 0;
++            for (auto & s : snaps) if (s.pos <= limit) best = std::max(best, s.pos);
++            return best;
++        }
++    };
++
++    bool on() const { return !blocks.empty(); }
++
++    template <typename Check> void init(size_t bytes, std::vector<span> (&tables)[QZ_NC_MAX], const qz_pcache & prefix, Check check) {
++        ncard = prefix.ncard;
++        size_t snap = 0;
++        for (auto & b : prefix.blobs) snap += b.bytes * ncard;
++        for (int c = 0; c < ncard; ++c) {
++            spans[c] = tables[c];
++            st[c] = prefix.st[c];
++            for (auto & s : spans[c]) card_bytes[c] += s.row * ROWS;
++        }
++        size_t block = 0;
++        for (int c = 0; c < ncard; ++c) block += card_bytes[c];
++        if (!block || bytes < 2 * (block + snap)) return;
++        const size_t nsnap = std::min<size_t>(256, bytes / 5 / snap + 1);
++        const size_t nblock = (bytes - nsnap * snap) / block;
++        for (size_t i = 0; i < nsnap; ++i) {
++            qz_pcache::slot s;
++            for (int c = 0; c < ncard; ++c)
++                for (auto & b : prefix.blobs) {
++                    void * p = nullptr;
++                    check(hipHostMalloc(&p, b.bytes, hipHostMallocPortable));
++                    s.host[c].push_back(p);
++                }
++            spare.push_back(std::move(s));
++        }
++        const size_t group = std::max<size_t>(1, (size_t(1) << 30) / block);
++        for (size_t i = 0; i < nblock; i += group) {
++            const size_t n = std::min(group, nblock - i);
++            void * p = nullptr;
++            if (hipHostMalloc(&p, n * block, hipHostMallocPortable) != hipSuccess) break;   // what we got is enough
++            for (size_t j = 0; j < n; ++j) {
++                free.push_back((int) blocks.size());
++                blocks.push_back((char *) p + j * block);
++            }
++        }
++        fprintf(stderr, "park: %zu blocks of %d rows, %.1f KiB per row, %zu snapshots of %.1f MiB\n", blocks.size(), ROWS,
++                block / 1024.0 / ROWS, spare.size(), snap / 1048576.0);
++    }
++
++    static int common(const std::vector<uint64_t> & a, const std::vector<uint64_t> & b) {
++        const size_t n = std::min(a.size(), b.size());
++        size_t i = 0;
++        while (i < n && a[i] == b[i]) ++i;
++        return (int) i;
++    }
++
++    // The entry that saves the most rows of this prompt, and how many. At least one row is always computed.
++    entry * find(const std::vector<uint64_t> & prompt, int & rows) {
++        entry * best = nullptr;
++        rows = 0;
++        for (auto & e : list) {
++            const int p = e.deepest(std::min(common(e.keys, prompt), (int) prompt.size() - 1));
++            if (p > rows) { rows = p; best = &e; }
++        }
++        return best;
++    }
++
++    // Copies the cards' conversation out and takes its snapshots. False: it stays where it is.
++    template <typename Check> bool park(qz_pcache & prefix, Check check) {
++        std::vector<qz_pcache::slot *> have;
++        for (auto & s : prefix.slots) if (s.pos > 0 && s.pos <= (int) prefix.keys.size()) have.push_back(&s);
++        std::sort(have.begin(), have.end(), [](auto * x, auto * y) { return x->pos > y->pos; });
++        if (!on() || have.empty()) return false;
++        const auto t0 = std::chrono::steady_clock::now();
++        const int rows = have[0]->pos;
++        const size_t need = (size_t) (rows + ROWS - 1) / ROWS;
++        if (need > blocks.size()) return false;
++        for (size_t i = 0; i < list.size();) {      // older states of the same conversation
++            if (list[i].deepest(1 << 30) <= std::min(common(list[i].keys, prefix.keys), rows)) drop(i);
++            else ++i;
++        }
++        while (free.size() < need || spare.size() < std::min<size_t>(have.size(), 4)) {
++            if (list.empty()) break;
++            size_t old = 0;
++            for (size_t i = 1; i < list.size(); ++i) if (list[i].use < list[old].use) old = i;
++            drop(old);
++        }
++        if (free.size() < need || spare.empty()) return false;
++        prefix.settle();
++        entry e;
++        e.keys.assign(prefix.keys.begin(), prefix.keys.begin() + rows);
++        for (size_t i = 0; i < need; ++i) { e.blocks.push_back(free.back()); free.pop_back(); }
++        move(e, rows, false, check);
++        for (auto * s : have) {
++            if (spare.empty()) break;
++            qz_pcache::slot full = *s;
++            for (int c = 0; c < ncard; ++c) s->host[c] = spare.back().host[c];
++            s->pos = -1;
++            spare.pop_back();
++            e.snaps.push_back(std::move(full));
++        }
++        e.use = ++clock;
++        list.push_back(std::move(e));
++        fprintf(stderr, "park: %d rows out in %.0f ms, %zu conversations, %zu of %zu blocks free\n", rows, since(t0), list.size(), free.size(), blocks.size());
++        return true;
++    }
++
++    // Puts the first `rows` rows back. The entry stays: another conversation may share its beginning.
++    // live: the cards still hold these rows, only the snapshots are missing.
++    template <typename Check> qz_pcache::slot * restore(entry & e, int rows, bool live, qz_pcache & prefix, Check check) {
++        const auto t0 = std::chrono::steady_clock::now();
++        prefix.settle();
++        prefix.forget_all();
++        if (!live) move(e, rows, true, check);
++        qz_pcache::slot * at = nullptr;
++        size_t to = 0;
++        std::vector<const qz_pcache::slot *> from;
++        for (auto & s : e.snaps) if (s.pos <= rows) from.push_back(&s);
++        std::sort(from.begin(), from.end(), [](auto * x, auto * y) { return x->pos > y->pos; });
++        for (auto * s : from) {
++            if (to + 1 >= prefix.slots.size() && to) break;      // one stays free for the next snapshot
++            auto & d = prefix.slots[to++];
++            for (int c = 0; c < ncard; ++c)
++                for (size_t j = 0; j < prefix.blobs.size(); ++j) memcpy(d.host[c][j], s->host[c][j], prefix.blobs[j].bytes);
++            d.pos = s->pos; d.owner = s->owner; d.use = s->use;
++            if (d.pos == rows) at = &d;
++        }
++        prefix.keys.assign(e.keys.begin(), e.keys.begin() + rows);
++        e.use = ++clock;
++        fprintf(stderr, "park: %d rows %s in %.0f ms\n", rows, live ? "kept" : "back", since(t0));
++        return at;
++    }
++    void clear() { while (!list.empty()) drop(list.size() - 1); }
++    const entry * newest() const { return list.empty() ? nullptr : &list.back(); }
++
++private:
++    int ncard = 0;
++    unsigned long clock = 0;
++    hipStream_t st[QZ_NC_MAX] = {};
++    std::vector<span> spans[QZ_NC_MAX];
++    size_t card_bytes[QZ_NC_MAX] = {};
++    std::vector<char *> blocks;
++    std::vector<int> free;
++    std::vector<qz_pcache::slot> spare;
++    std::vector<entry> list;
++
++    static double since(std::chrono::steady_clock::time_point t) {
++        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
++    }
++    void drop(size_t i) {
++        for (int b : list[i].blocks) free.push_back(b);
++        for (auto & s : list[i].snaps) spare.push_back(std::move(s));
++        list.erase(list.begin() + i);
++    }
++    // Both cards at once, and done when it returns.
++    template <typename Check> void move(const entry & e, int rows, bool to_card, Check check) {
++        for (size_t i = 0; (int) i * ROWS < rows; ++i) {
++            const size_t first = i * ROWS, n = std::min<size_t>(ROWS, rows - first);
++            char * host = blocks[e.blocks[i]];
++            for (int c = 0; c < ncard; ++c) {
++                check(hipSetDevice(qz_dev_of(c)));
++                for (auto & s : spans[c]) {
++                    char * card = s.live + first * s.row;
++                    check(to_card ? hipMemcpyAsync(card, host, n * s.row, hipMemcpyHostToDevice, st[c])
++                                  : hipMemcpyAsync(host, card, n * s.row, hipMemcpyDeviceToHost, st[c]));
++                    host += s.row * ROWS;
++                }
++            }
++        }
++        for (int c = 0; c < ncard; ++c) {
++            check(hipSetDevice(qz_dev_of(c)));
++            check(hipStreamSynchronize(st[c]));
++        }
++        check(hipSetDevice(qz_dev_of(0)));
++    }
++};
++
++} // namespace nc
+diff --git a/quartz/server/quartz_server.py b/quartz/server/quartz_server.py
+index fa8079c..2e2d4d8 100644
+--- a/quartz/server/quartz_server.py
++++ b/quartz/server/quartz_server.py
+@@ -1626,6 +1626,8 @@ def effort_off(v):
+ 
+ def model_id(eng):
+     """The /v1/models id, quartz-<general.name>, the same rule for every architecture."""
++    if os.environ.get("QZ_MODEL_ID"):
++        return os.environ["QZ_MODEL_ID"]
+     name = eng.info.name.decode(errors="replace") or eng.arch
+     slug = re.sub(r"[^a-z0-9.]+", "-", name.lower()).strip("-")
+     return "quartz-" + (slug or eng.arch)
+@@ -1761,6 +1763,9 @@ class Handler(BaseHTTPRequestHandler):
+             self._json(200, {"status": "ok", "cards": self.args.tp})
+         elif self.path == "/stats":
+             self._json(200, stats_json())        # the monitor's answer: no engine contact
++        elif self.path == "/v1/status":          # a short answer for other services
++            self._json(200, {"status": "ok", "loaded": True, "model": self.model_id, "max_context": self.eng.max_ctx,
++                             "activity": {"in_flight": STATS["in_flight"]}})
+         elif self.path == "/v1/models":
+             self._json(200, {"object": "list", "data": [{"id": self.model_id, "object": "model",
+                                                          "owned_by": "quartz", "max_ctx": self.eng.max_ctx}]})

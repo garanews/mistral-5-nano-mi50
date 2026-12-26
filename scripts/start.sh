@@ -25,6 +25,11 @@ python=${PYTHON:-python3}
 if ! "$python" -c 'import jinja2' 2>/dev/null; then echo "$python has no jinja2, which the chat server needs. Install it, or set PYTHON to a Python that has it." >&2; exit 2; fi
 pick_cards "$cards"      # the chat server runs on two cards; the four-card engine is a program for measuring so far
 engine_settings
+# RAM_MIB: system RAM for the conversations that are not on the cards (for example 32768). 0 switches it off.
+if [[ ! ${RAM_MIB:-0} =~ ^[0-9]+$ ]]; then echo "RAM_MIB must be a number of MiB." >&2; exit 2; fi
+if ((${RAM_MIB:-0} > 0)); then export QZ_NANO_RAM_MIB=$RAM_MIB; fi
+if [[ ${KEEP_MODEL_IN_RAM:-0} == 1 ]]; then export QZ_KEEP_PAGECACHE=1; fi      # faster restart from a slow disk, needs 60 GB of free RAM
+if [[ -n ${MODEL_ID:-} ]]; then export QZ_MODEL_ID=$MODEL_ID; fi      # the name that /v1/models shows
 # No restart after a card error: a hung card needs a person, not a second try.
 export QZ_START_RETRIES=0 QZ_RUN_RESTARTS=0
 # QZ_TP2_STAND: the accepted set of kernels, BF16 packets between the cards, one token guessed ahead.
