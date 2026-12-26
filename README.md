@@ -41,10 +41,10 @@ The engine is [quartz](https://github.com/iacopPBK/gfx906-quartz). Its [pull req
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/quality-dark.svg">
-  <img src="docs/images/quality-light.svg" width="760" alt="Bar charts. HumanEval+: this build 93.5, original Mistral 5 Nano 93.9, DeepSeek V4.1 Flash 92.7 percent. IFBench: this build 74.2, between Grok 4.3 with 83.3 and Qwen3.5 35B with 72.5 percent.">
+  <img src="docs/images/quality-light.svg" width="760" alt="Bar charts. GPQA Diamond: this build 91.0, original Mistral 5 Nano 90.4, DeepSeek V4.1 Flash 91.9 percent. HumanEval+: this build 93.5, original Mistral 5 Nano 93.9, DeepSeek V4.1 Flash 92.7 percent. IFBench: this build 74.2, between Grok 4.3 with 83.3 and Qwen3.5 35B with 72.5 percent.">
 </picture>
 
-Three passes over 524 public tasks, low thinking level, with the randomness Mistral recommends: **93.5 % on HumanEval+**, where [ModelDNA](https://modeldna.ai/blog/nemochonk-nano-pound-for-pound) measured 93.9 % for the original with high thinking, and **74.2 % on IFBench**, for which we found no other score of this model. The scores come from different test runs, so small gaps say nothing. [Settings, all numbers and limits](docs/BENCHMARK.md). The scripts and the answers are in [`tools/benchmark`](tools/benchmark/README.md), so you can check the scores without any MI50.
+722 public tasks, three or four passes each, with the randomness Mistral recommends. **91.0 % on GPQA Diamond** with high thinking, where [ModelDNA](https://modeldna.ai/blog/nemochonk-nano-pound-for-pound) measured 90.4 % for the original, also with high thinking. **93.5 % on HumanEval+** with low thinking (original: 93.9 % with high thinking), and **74.2 % on IFBench**, for which we found no other score of this model. The scores come from different test runs, so small gaps say nothing. [Settings, all numbers and limits](docs/BENCHMARK.md). The scripts and the answers (for GPQA only the results) are in [`tools/benchmark`](tools/benchmark/README.md), so you can check the other scores without any MI50.
 
 ## The way through
 
@@ -89,7 +89,7 @@ Tokens per second in the check program, without randomness:
 | 180,000 tokens, through the server | 1,791 | – | 152 |
 
 - **The text matters.** The engine guesses one token ahead and checks it together with the next one. How often the guess is right depends on the text.
-- **With randomness it is slower,** among other things because the fast search for the most likely token is then off. Over the 1,572 answers of the [benchmark](docs/BENCHMARK.md) it wrote 181 tokens per second on average.
+- **With randomness it is slower,** among other things because the fast search for the most likely token is then off. Over the 1,572 answers with low thinking in the [benchmark](docs/BENCHMARK.md) it wrote 181 tokens per second on average.
 - **Power:** about 150 W per card and 480 W at the wall for the whole computer, while writing and while reading. That is **0.69 Wh for 1,000 written tokens** and 0.06 Wh for 1,000 read ones: [MEASUREMENTS](docs/MEASUREMENTS.md#energy).
 - **A second question about the same 14,000-token text** starts after 0.9 instead of 6.2 seconds.
 - **We know of no independent rebuild yet.** If you try it, please open an issue and say how it went, also if it failed.

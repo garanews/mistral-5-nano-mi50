@@ -114,4 +114,4 @@ On 22 December two AI models, GPT-6.3 Astra and Claude Opus 5.5, compared answer
 
 ## Public benchmark
 
-HumanEval+ 93.5 %, IFBench 74.2 %, averages of three passes. All numbers: [BENCHMARK.md](BENCHMARK.md).
+GPQA Diamond 91.0 % with high thinking, average of four passes. HumanEval+ 93.5 % and IFBench 74.2 % with low thinking, averages of three passes. All numbers: [BENCHMARK.md](BENCHMARK.md).
