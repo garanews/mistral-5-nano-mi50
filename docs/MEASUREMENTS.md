@@ -75,6 +75,17 @@ Measured on 24 December 2026 with a smart plug that feeds the whole computer: tw
 
 The cards' own sensors showed 148 to 153 W each. Writing: one short prompt, 1,800 tokens each time, 10 and 12 passes. Reading: the same text 38 times, twice in each of 19 passes, measured from the second time on. With guessing, the value depends on the text like the speed does: a text that is easier to guess needs less.
 
+### 150 or 110 W per card
+
+While the cards answered the [GPQA questions](BENCHMARK.md), we lowered the limit for the last passes. All passes in this table are complete, with the same 198 questions, high thinking, randomness and one token guessed ahead, on 25 and 26 December 2026:
+
+| Limit per card | Passes | Tokens/s | At the wall | Per 1,000 tokens | Correct |
+|---:|---:|---:|---:|---:|---:|
+| 150 W | 2 | 172 | 438 W | 0.71 Wh | 180 and 180 of 198 |
+| 110 W | 1 | 157 | 335 W | 0.59 Wh | 181 of 198 |
+
+**110 W costs 9 % of the speed and saves 16 % of the energy per token.** Do not compare these values with the table above: these are long answers with randomness, and the third card had nothing to do in these runs. We have not measured reading at 110 W with this model.
+
 ## Four cards
 
 **Preliminary.** Four MI50 32 GB in Oktay's machine, 150 W limit per card, PCIe 3.0 x8, no randomness, 512 tokens, average of three runs in one session, 24 December 2026:

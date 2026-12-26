@@ -77,7 +77,7 @@ To look things up: [SETUP](docs/SETUP.md) (settings, checks), [TUNING](docs/TUNI
   <img src="docs/images/steps-light.svg" width="640" alt="Bar chart: writing speed for short prompts, from 38 tokens per second with llama.cpp and 50 with the first two-card quartz to 202 with this build.">
 </picture>
 
-*The bars from 56 to 188 were measured with the cards writing directly into each other. The first quartz bar and the last two go through system RAM, like the guide. Every bar is the first of the four short prompts. The table shows the average of all four.*
+*The bars from 56 to 188 were measured with the cards writing directly into each other. The first quartz bar and the last two go through system RAM, like the guide. Every quartz bar is the first of the four short prompts, llama.cpp was measured with other short questions. The table shows the average of all four.*
 
 Tokens per second in the check program, without randomness:
 

@@ -3,7 +3,7 @@
 <desc id="d">llama.cpp, for comparison: 38; quartz on two cards, exchange through system RAM: 50; Cards write directly to each other: 56; 8 bit outside the experts, recorded steps, smaller packets: 78; Small kernels merged: 88; One token guessed ahead: 104; Faster mixer for two tokens at once: 110; Projections grouped: 115; New expert kernels, smaller vocabulary for guessing: 158; Router weights in BF16: 159; Faster kernels for experts, mixer and exchange: 188; Load ahead of waiting, no separate flags: 196; Shorter machine code (this build): 202</desc>
 <rect width="640" height="683" fill="#ffffff"/>
 <text x="24" y="36" font-size="21" font-weight="600" fill="#191919">Writing: from 50 to 202 tokens per second</text>
-<text x="24" y="60" font-size="15" fill="#666666">Short prompts, no randomness, 150 W per card. Same question from 104 on.</text>
+<text x="24" y="60" font-size="15" fill="#666666">Short prompts, no randomness, 150 W per card. Same question from 50 on.</text>
 <text x="24" y="97" font-size="15" fill="#191919">llama.cpp, for comparison</text>
 <path d="M24,103h101.4a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4h-101.4z" fill="#a8a8a8"/>
 <text x="137.4" y="117.5" font-size="16" font-weight="600" fill="#191919">38</text>
