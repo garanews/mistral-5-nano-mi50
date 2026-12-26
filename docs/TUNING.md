@@ -71,6 +71,14 @@ The rest of that night went into shorter machine code. It started with [a questi
 |---|---|---|---:|---:|
 | ✅ | Shorter machine code in the kernels that write, for example 5 instead of 8 instructions to unpack 4-bit weights | | +2.8 to 4.2 % | +2.0 to 4.8 % |
 
+**26 December, with randomness.** Measured on another machine: HP Z840, two unflashed MI50 at **130 W**, PCIe 3.0 x16, mode `safe`.
+
+| | Change | Switch | Effect |
+|---|---|---|---:|
+| ✅ | Keep the search over 64 workgroups when sampling, and take its 256 partial winners as a threshold: one more pass finds the 64 candidates, instead of a radix select that reads the row up to five times | `top64` | +12 %, after 22,000 tokens +10 % |
+
+The words stay the same for the same seed: 24 of 24 runs of `nemochonk-tp2` (6 of them with the way out forced), and 33 of 33 HumanEval+ answers (18,794 tokens) through the server. `check_top` in `tests/nemochonk-tp2.cpp` found the exact candidates in every row it checked. If more than 16 candidates fall into one workgroup, the step uses the former kernel. `QZ_TOP64_CAP=2` forces that way out, for tests.
+
 ## Reading on two cards
 
 | | Change | Switch | Effect |

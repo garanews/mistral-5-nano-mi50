@@ -1,0 +1,171 @@
+diff --git a/quartz/arch/nemochonk/nc_engine.h b/quartz/arch/nemochonk/nc_engine.h
+index cd417a9..cd3e267 100644
+--- a/quartz/arch/nemochonk/nc_engine.h
++++ b/quartz/arch/nemochonk/nc_engine.h
+@@ -46,6 +46,9 @@ static __global__ void __launch_bounds__(64) k_nc_gdp_out_norm_pf_q8(
+ #include "nc_host.h"
+ #include "core/nc.h"
+ #include "core/sampler.h"
++#if QZ_NC == 2
++#include "nc_top64.h"
++#endif
+ #include "loader.h"
+ #include "mem.h"
+ #if QZ_NC == 2
+@@ -516,6 +519,10 @@ struct nc_engine {
+     // on drafting; the drafts use the same noise, which keeps most of them accepted.
+     static constexpr size_t TOPK_ROW = (size_t) QZ_TOPK_NB * QZ_TOPK;
+     qz_sampler sam;
++#if QZ_NC == 2
++    const int top64_cap = getenv("QZ_TOP64_CAP") ? std::min(TOP64_CAP, std::max(1, atoi(getenv("QZ_TOP64_CAP")))) : TOP64_CAP;   // smaller only to test the way out
++    long top64_full = 0;      // sampled steps that needed the general kernel
++#endif
+     int h_att_loc = 0; // attention Q heads per card
+     int h_ssm_loc = 0; // GDP head groups per card
+     int pos_cur = 0;   // current sequence length in cache
+@@ -3462,7 +3469,7 @@ struct nc_engine {
+ #if QZ_NC == 2
+         const int sparse = p0 >= hp.idx_top_k;
+         const bool broad = breit && verifying && m>=3 && q8_on && D==3072;
+-        const bool use_argmax64 = trial.argmax64 && !sam.smp && (draft || broad || (verifying ? m == 2 : m == 1));
++        const bool use_argmax64 = trial.argmax64 && (!sam.smp || trial.samp64) && (draft || broad || (verifying ? m == 2 : m == 1));
+         // Requests can switch between sampling and greedy while graphs stay live.
+         const bool wide = sparse && wide_topk(m, p0);
+         const int mode = verifying && m>4 ? 30+(m-5)*3+sparse+wide+(use_argmax64?12:0)
+@@ -5116,6 +5123,9 @@ struct nc_engine {
+                 NC_CHECK(hipGraphLaunch(C[c].decode[mode], C[c].st));
+             }
+         }
++#endif
++#if QZ_NC == 2
++        const bool top64 = use_argmax64 && trial.top64 && !(draft && policy.active());
+ #endif
+         for (int c = 0; c < TP; ++c) {
+             on(c);
+@@ -5136,7 +5146,12 @@ struct nc_engine {
+                 NC_CHECK(hipMemcpyAsync(K.argmax_ih, K.argmax_i, (verifying ? m : 1)*sizeof(int32_t), hipMemcpyDeviceToHost, K.st));
+             }
+ #if QZ_NC == 2
+-            if (sam.smp) {   // after the graph, never inside it
++            if (sam.smp && top64) {   // the graph has just left the 256 maxima of each row in topk_d
++                const int kvalid = use_dhead ? dhead_n
++                    : (out_remapped ? nvl : std::min(nvl, std::max(0, hp.n_vocab - c * nvl)));
++                k_nc_top64<<<dim3(64,verifying ? m : 1),256,0,K.st>>>(verifying ? K.moe_mid : K.logits, nvl, kvalid,
++                    K.topk_d, out_remapped ? 0 : c*nvl, K.topk_h, top64_cap);
++            } else if (sam.smp) {   // after the graph, never inside it
+                 const int rows = verifying ? m : 1;
+                 const float * logits = verifying ? K.moe_mid : K.logits;
+                 qz_topk_tab tab{};
+@@ -5156,6 +5171,25 @@ struct nc_engine {
+             link.finish();
+             timer.arm(60);
+         }
++        if (top64 && sam.smp) for (int c : {0,1}) {
++            const int rows = verifying ? m : 1;
++            bool full = false;
++            for (int g = 0; g < rows*64; ++g) {
++                int id;
++                memcpy(&id, &C[c].topk_h[g * TOP64_CAP].y, 4);
++                full |= id == -2;
++            }
++            if (!full) continue;
++            ++top64_full;      // too many equal or crowded values in one group: the general kernel
++            on(c);
++            auto &K = C[c];
++            qz_topk_tab tab{};
++            for (int t = 0; t < rows; ++t) tab.p[t] = (verifying ? K.moe_mid : K.logits) + (size_t) t * nvl;
++            qz_topk_rows_tab<<<dim3(QZ_TOPK_NB,rows),256,0,K.st>>>(tab, use_dhead ? dhead_n
++                : (out_remapped ? nvl : std::min(nvl, std::max(0, hp.n_vocab - c * nvl))), out_remapped ? 0 : c*nvl, K.topk_d);
++            NC_CHECK(hipMemcpyAsync(K.topk_h, K.topk_d, rows*TOPK_ROW*sizeof(float2), hipMemcpyDeviceToHost, K.st));
++            NC_CHECK(hipStreamSynchronize(K.st));
++        }
+ #endif
+         P.dump(p0);
+         int win = 0;
+diff --git a/quartz/arch/nemochonk/nc_host.h b/quartz/arch/nemochonk/nc_host.h
+index 12394f6..ac8768e 100644
+--- a/quartz/arch/nemochonk/nc_host.h
++++ b/quartz/arch/nemochonk/nc_host.h
+@@ -56,6 +56,8 @@ struct trial_set {
+     bool backq8 = false;     // TP2 decode/verify: fuse routed RMSNorm slice + Q8 quant for latent_up
+     bool actq8 = false;      // TP2 decode/verify: fuse ReLU^2-clamp16 + Q8 quant for FFN/shared down
+     bool hcq8 = false;       // TP2 decode/verify: burst HC + Q8 epilog + fuse 8 FFN-less layers
++    bool samp64 = false;     // TP2 sampled steps: the fast argmax there too
++    bool top64 = false;      // TP2 sampled steps: the candidates in one pass (nc_top64.h), needs samp64
+     bool gselect = false;    // TP2 decode/verify: branchless 64-bit-key Top-10 router + ballot perm
+     bool set(const std::string &name) {
+         if (name == "packed") return packed = true;
+@@ -94,6 +96,8 @@ struct trial_set {
+         if (name == "actq8") return actq8 = true;
+         if (name == "hcq8") return hcq8 = true;
+         if (name == "gselect") return gselect = true;
++        if (name == "samp64") return samp64 = true;
++        if (name == "top64") return samp64 = top64 = true;
+         return false;
+     }
+     // Names between separators. An unknown or empty one refuses the whole list.
+@@ -108,6 +112,7 @@ struct trial_set {
+     // Accepted on 22.12.2026 with depth 1 and Q8: same words as the plain path on every tested text.
+     static constexpr const char * standard = "pf8,packed,woq8,wyscan,fp4fast,argmax64,rmsslice,uppair,vup,vdown,vgemv,"
+                                              "dhead,vdec,actq8,gselect,hcq8,vup2,vdownlds,topkpos,ends,rbf16,"
++                                             "top64,"      // 26.12.2026: sampled steps, same words, +12 %
+                                              // 23.12.2026: reads a sixth faster; with SLOT32 and DICHT32 closer to the exact path than the list
+                                              // before (19 texts, 15201 positions: 223 instead of 274 other winners).
+                                              "pfmat,wyinv";
+diff --git a/quartz/arch/nemochonk/nc_top64.h b/quartz/arch/nemochonk/nc_top64.h
+new file mode 100644
+index 0000000..9e7251b
+--- /dev/null
++++ b/quartz/arch/nemochonk/nc_top64.h
+@@ -0,0 +1,51 @@
++// The exact top QZ_TOPK of a row in one pass, for sampled steps.
++//
++// k_nc_argmax64_part has just left the maxima of 256 disjoint parts of the row in `part`. The 64th largest
++// of them is a threshold: values in 64 different places reach it, so the whole true top 64 does too. One more
++// pass over the row keeps what reaches it, 74 values on average. Every group finds the same threshold itself,
++// so no second launch has to wait for a first one.
++// out is pinned host memory: [rows][64 groups][CAP] (logit, index). Index -1 is empty, -2 in a group's first
++// place means that the group had more than CAP values: the caller then runs the general kernel (kernels/topk.h).
++#pragma once
++#include "kernels/topk.h"
++
++namespace nc {
++constexpr int TOP64_CAP = QZ_TOPK_NB * QZ_TOPK / 64;
++
++static __global__ void __launch_bounds__(256) k_nc_top64(
++        const float * __restrict__ logits, int stride, int valid,
++        const float2 * __restrict__ part, int id0, float2 * __restrict__ out, int cap) {
++    __shared__ float peak[256], keep_v[TOP64_CAP];
++    __shared__ int keep_i[TOP64_CAP], count;
++    __shared__ float limit;
++    const int t = blockIdx.y, b = blockIdx.x, tid = threadIdx.x;
++    const float mine = part[t * 256 + tid].x;
++    peak[tid] = mine;
++    if (tid == 0) count = 0;
++    __syncthreads();
++    int above = 0;      // rank of this maximum, ties by place: exactly one thread gets 63
++    for (int k = 1; k < 256; ++k) {
++        const int at = (tid + k) & 255;      // every lane another bank of the local memory
++        const float other = peak[at];
++        above += other > mine || (other == mine && at < tid);
++    }
++    if (above == QZ_TOPK - 1) limit = mine;
++    __syncthreads();
++    const float least = limit;
++    const float * row = logits + (size_t) t * stride;
++    #pragma unroll 8
++    for (int i = b * 256 + tid; i < valid; i += 64 * 256) {
++        const float v = row[i];
++        if (v >= least) {
++            const int at = atomicAdd(&count, 1);
++            if (at < cap) { keep_v[at] = v; keep_i[at] = id0 + i; }
++        }
++    }
++    __syncthreads();
++    if (tid < TOP64_CAP) {
++        const int n = count;
++        const int id = tid == 0 && n > cap ? -2 : tid < n ? keep_i[tid] : -1;
++        out[((size_t) t * 64 + b) * TOP64_CAP + tid] = make_float2(id < 0 ? -INFINITY : keep_v[tid], __int_as_float(id));
++    }
++}
++} // namespace nc
