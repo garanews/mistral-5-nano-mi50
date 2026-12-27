@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="196" viewBox="0 0 640 196" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Two chats at the same time</title>
+<desc id="d">One chat after the other: 211 tokens per second. Two chats at once: 250 together, about 125 for each.</desc>
+<rect x=".5" y=".5" width="639" height="195" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text x="24" y="36" font-size="21" font-weight="600" text-anchor="start" fill="#efefef">Two chats at the same time</text>
+<text x="24" y="60" font-size="15" font-weight="400" text-anchor="start" fill="#9c9c9c">30 everyday questions through the server, tokens per second</text>
+<text x="24" y="92" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">one chat after the other</text>
+<path d="M24.0,98h392.7a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-392.7z" fill="#3987e5"/>
+<text x="429" y="114" font-size="16" font-weight="600" text-anchor="start" fill="#efefef">211</text>
+<text x="24" y="146" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">two chats at once, about 125 for each</text>
+<path d="M24.0,152h234.0a0,0 0 0 1 0,0v20a0,0 0 0 1 -0,0h-234.0z" fill="#3987e5"/>
+<path d="M260.0,152h230.0a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-230.0z" fill="#1f4a78"/>
+<text x="502" y="168" font-size="16" font-weight="600" text-anchor="start" fill="#efefef">250</text>
+</svg>

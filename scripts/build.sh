@@ -12,16 +12,32 @@ if [[ ! -f $out/.mistral-mi50-build && -n $(ls -A "$out") ]]; then
     echo "$out is not empty and was not made by this script. Choose an empty folder." >&2; exit 2
 fi
 touch "$out/.mistral-mi50-build"
+command -v flock > /dev/null || { echo "missing: flock" >&2; exit 2; }
 exec 9>"$out/.lock"; flock -n 9 || { echo "Another build is running in $out." >&2; exit 2; }
 rm -f "$out"/{BUILD.sha256,BUILD.new,libquartz-nano.so,nemochonk-tp2,nemochonk-tp4,libnano-image.so}      # a build that stops half-way cannot be started
 rocm=${ROCM_PATH:-/opt/rocm}; if [[ -z ${ROCM_PATH:-} && -f $here/build-rocm/rocm/.complete ]]; then rocm=$here/build-rocm/rocm; fi     # from get-rocm.sh
 if [[ ! -d $rocm ]]; then echo "No ROCm in $rocm. Run scripts/get-rocm.sh, or set ROCM_PATH." >&2; exit 2; fi
 rocm=$(cd "$rocm" && pwd -P)
 pictures=(); if [[ ${PICTURES:-1} == 1 && $cards != 4 ]]; then pictures=(cmake g++); fi
-for tool in git awk flock python3 make c++filt "${pictures[@]}" "$rocm/llvm/bin/lld" "$rocm/llvm/bin/llvm-objdump" "$rocm/llvm/bin/clang-offload-bundler"; do
+order=(); if [[ $cards != 4 ]]; then order=("$rocm/llvm/bin/opt" "$rocm/llvm/bin/clang"); fi      # for scripts/reorder-kernels.py
+for tool in git awk python3 make c++filt "${pictures[@]}" "${order[@]}" "$rocm/llvm/bin/lld" "$rocm/llvm/bin/llvm-objdump" "$rocm/llvm/bin/clang-offload-bundler"; do
     command -v "$tool" > /dev/null || { echo "missing: $tool" >&2; exit 2; }
 done
 jobs=${JOBS:-4}
+
+# HIP 7.19 (ROCm 10.4) ignores ROC_P2P_SDMA_SIZE. Small copies between the cards may then run on a card instead of the copy
+# engine, and we have not checked that no card reads from the other one there. We measured with HIP 7.17 (ROCm 10.2).
+header=$rocm/include/hip/hip_version.h version=
+if [[ -f $header ]]; then
+    version=$(awk '$1 == "#define" && $2 ~ /^HIP_VERSION_(MAJOR|MINOR|PATCH)$/ {v[$2] = $3}
+                   END {print v["HIP_VERSION_MAJOR"] "." v["HIP_VERSION_MINOR"] "." v["HIP_VERSION_PATCH"]}' "$header")
+fi
+if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Cannot tell the version of HIP from $header. scripts/get-rocm.sh downloads the ROCm we use." >&2; exit 2
+fi
+if [[ $(printf '%s\n' 7.19 "$version" | sort -V | head -n 1) == 7.19 ]]; then
+    echo "This ROCm (HIP $version) is newer than what we tested. scripts/get-rocm.sh downloads the one we use." >&2; exit 2
+fi
 quartz_url=https://github.com/iacopPBK/gfx906-quartz
 quartz_rev=ab957c04b17c76fac5acfe50646206a1f965eac7        # part of pull request 48
 llama_url=https://github.com/ggml-org/llama.cpp
@@ -36,6 +52,8 @@ fetch() {   # url commit folder: exactly this commit, nothing else
 fetch "$quartz_url" "$quartz_rev" "$out/quartz-src"
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/quartz-mi50.patch"
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/fast-sampling.patch"      # with randomness: the 64 candidates in one pass
+git -C "$out/quartz-src" apply --whitespace=error "$here/patches/less-waiting.patch"       # a shorter draft head, a processor that may rest
+git -C "$out/quartz-src" apply --whitespace=error "$here/patches/several-chats.patch"      # two chats in one step, more of them in turns
 
 bin=$rocm/llvm/bin
 cc=$bin/clang++
@@ -44,12 +62,7 @@ if [[ ! -x $cc ]]; then cc=$(ls "$bin"/clang-[0-9]* | head -n 1); fi
 kernels=(-DQZ_TP2_{AB_TEST,ZUGLEICH,FEST,UP32,WAHL,DPP,DOWN5,SLOT32}=1 -DQZ_LOAD_Q8=1 -DQZ_TP2_VORWEG=7 -DQZ_TP2_MARKE=1 -DQZ_PF_SKALAR=64)
 flags=(-x hip "--rocm-path=$rocm" "--hip-path=$rocm" --offload-arch=gfx906
        -std=c++17 -fPIC -fno-strict-aliasing -ffunction-sections -pthread -DQZ_NC=2 "${kernels[@]}" -Iquartz -Ithird_party -Ithird_party/llama-unicode -I"$rocm/include")
-header=$rocm/include/hip/hip_version.h      # some ROCm packages lack the version file the compiler looks for
-if [[ -f $header ]]; then
-    version=$(awk '/^#define HIP_VERSION_MAJOR /{a=$3} /^#define HIP_VERSION_MINOR /{b=$3} /^#define HIP_VERSION_PATCH /{c=$3}
-                   END{if(a && b!="" && c!="") print a"."b"."c}' "$header")
-    if [[ -n $version ]]; then flags+=("--hip-version=$version"); fi
-fi
+if [[ -n $version ]]; then flags+=("--hip-version=$version"); fi      # some ROCm packages lack the version file the compiler looks for
 export HIP_PLATFORM=amd
 obj=$out/obj
 rm -rf "$obj"; mkdir -p "$obj"
@@ -67,6 +80,12 @@ device() {  # kernels to assembly, assembly to a code object, then the host part
     name=$(basename "$file" .cpp); dst=$obj/$name
     if [[ $name == nc_push ]]; then opt=-O3 order=(); fi
     "$cc" "${flags[@]}" "$opt" --offload-device-only -S "$file" -o "$dst.s"
+    if [[ $name != nc_push ]]; then      # another order of instructions for 31 kernels, never for those that write to the other card
+        "$cc" "${flags[@]}" "$opt" --offload-device-only -S -emit-llvm "$file" -o "$dst.ll"
+        mv "$dst.s" "$dst.plain.s"
+        python3 -I "$here/scripts/reorder-kernels.py" "$bin" "$dst.ll" "$dst.plain.s" "$here/patches/kernel-variants-2.txt" "$dst.s" "$jobs"
+        rm "$dst.ll" "$dst.plain.s"
+    fi
     "$cc" -target amdgcn-amd-amdhsa -mcpu=gfx906 -x assembler -c "$dst.s" -o "$dst.o"
     "$bin/lld" -flavor gnu -m elf64_amdgpu --threads=2 -shared --no-undefined "${order[@]}" "$dst.o" -o "$dst.hsaco"
     "$bin/clang-offload-bundler" -type=o -bundle-align=4096 \
@@ -80,6 +99,10 @@ for file in quartz/arch/nemochonk/nc_model.cpp quartz/arch/nemochonk/nc_push.cpp
     device "$file" & work+=($!)
 done
 for job in "${work[@]}"; do wait "$job"; done
+cat "$obj"/{nc_model,nemochonk-tp2}.names | sort -u > "$obj/reordered"
+if ! grep -v '^#' "$here/patches/kernel-variants-2.txt" | cut -f1 | grep . | sort -u | cmp -s - "$obj/reordered"; then
+    echo "Not every kernel of patches/kernel-variants-2.txt was found. Is the source the one from this script?" >&2; exit 1
+fi
 
 host=(); work=()
 for file in quartz/{loader,capi,tokapi}.cpp quartz/arch/nemochonk/nano_only.cpp third_party/llama-unicode/unicode{,-data}.cpp; do
@@ -121,6 +144,7 @@ if ((${#pictures[@]})); then      # PICTURES=0 saves the llama.cpp download
 fi
 cd "$out"
 files=(); for file in libquartz-nano.so nemochonk-tp2 nemochonk-tp4 libnano-image.so; do if [[ -f $file ]]; then files+=("$file"); fi; done
-sha256sum "${files[@]}" server/*.py | tee BUILD.new      # under its final name only when it is complete
+# The libraries of ROCm belong to it: a later update must not slip in unnoticed.
+sha256sum "${files[@]}" server/*.py "$rocm"/lib/lib{amdhip64,hsa-runtime64,rocblas}.so | tee BUILD.new      # under its final name only when it is complete
 mv BUILD.new BUILD.sha256
 echo "Build finished in $out"

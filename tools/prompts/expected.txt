@@ -1,4 +1,4 @@
-# sha256 over the token numbers, first 16 digits: 256 tokens, no randomness, two MI50, 23 December 2026, the same with the build of 24 December
+# sha256 over the token numbers, first 16 digits: 256 tokens, no randomness, two MI50, 23 December 2026, the same with the builds of 24 and 27 December
 short1 519d33c5531d05ab
 short2 84fdfd9fcf77ea38
 short3 b67080675b03f63d

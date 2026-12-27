@@ -1,28 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
-<title id="t">Mistral 5 Nano on two AMD MI50: 209 tokens per second</title>
-<desc id="d">Writing speed for one short question went from 50 to 202 tokens per second between 18 and 24 December 2026. 5× llama.cpp, 2,319 tokens per second while reading, 0.69 Wh for 1,000 written tokens.</desc>
+<title id="t">Mistral 5 Nano on two AMD MI50: 211 tokens per second</title>
+<desc id="d">Writing speed for one short question went from 50 to 205 tokens per second between 18 and 27 December 2026. 5× llama.cpp, 2,411 tokens per second while reading, 0.64 Wh for 1,000 written tokens.</desc>
 <rect width="1200" height="470" rx="12" fill="#ffffff"/>
 <rect x=".5" y=".5" width="1199" height="469" rx="12" fill="none" stroke="#d1d9e0"/>
-<path d="M572.4,246.8H573.1V240.4H576.5V217.0H579.7V206.3H581.0V191.4H628.6V177.6H909.8V177.6H912.9V160.6H916.4V138.2H930.4V131.8H1027.9V129.7H1030.8V120.1H1040.3V115.9H1042.0V111.6H1046.6V109.5H1058.3V107.4H1092.3V102.0H1120.0V85.0V300H572.4Z" fill="#e3effc"/><path d="M572.4,246.8H573.1V240.4H576.5V217.0H579.7V206.3H581.0V191.4H628.6V177.6H909.8V177.6H912.9V160.6H916.4V138.2H930.4V131.8H1027.9V129.7H1030.8V120.1H1040.3V115.9H1042.0V111.6H1046.6V109.5H1058.3V107.4H1092.3V102.0H1120.0V85.0" fill="none" stroke="#2a78d6" stroke-width="3" stroke-linejoin="round"/>
+<path d="M567.6,247.6H568.0V241.3H570.1V218.2H572.0V207.7H572.8V193.0H601.9V179.4H773.6V179.4H775.5V162.6H777.6V140.6H786.2V134.3H845.7V132.2H847.4V122.8H853.2V118.6H854.3V114.4H857.1V112.3H864.3V110.2H885.0V104.9H901.9V88.1H1120.0V85.0V300H567.6Z" fill="#e3effc"/><path d="M567.6,247.6H568.0V241.3H570.1V218.2H572.0V207.7H572.8V193.0H601.9V179.4H773.6V179.4H775.5V162.6H777.6V140.6H786.2V134.3H845.7V132.2H847.4V122.8H853.2V118.6H854.3V114.4H857.1V112.3H864.3V110.2H885.0V104.9H901.9V88.1H1120.0V85.0" fill="none" stroke="#2a78d6" stroke-width="3" stroke-linejoin="round"/>
 <line x1="560" x2="1120" y1="300" y2="300" stroke="#d1d9e0"/>
 <text x="560" y="322" font-size="15" font-weight="400" text-anchor="start" fill="#666666">18 December</text>
-<text x="1120" y="322" font-size="15" font-weight="400" text-anchor="end" fill="#666666">24 December</text>
-<circle cx="572.4" cy="246.8" r="6" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<text x="1120" y="322" font-size="15" font-weight="400" text-anchor="end" fill="#666666">27 December</text>
+<circle cx="567.6" cy="247.6" r="6" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
 <circle cx="1120.0" cy="85.0" r="6" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
-<text x="588" y="271" font-size="18" font-weight="600" text-anchor="start" fill="#191919">50</text>
-<text x="1120" y="69" font-size="18" font-weight="600" text-anchor="end" fill="#191919">202</text>
+<text x="584" y="272" font-size="18" font-weight="600" text-anchor="start" fill="#191919">50</text>
+<text x="1120" y="69" font-size="18" font-weight="600" text-anchor="end" fill="#191919">205</text>
 <text x="560" y="66" font-size="15" font-weight="400" text-anchor="start" fill="#666666">One short question, tokens per second while tuning</text>
 <text x="56" y="76" font-size="26" font-weight="600" text-anchor="start" fill="#191919">Mistral 5 Nano on two AMD MI50</text>
-<text x="52" y="232" font-size="168" font-weight="700" text-anchor="start" fill="#191919">209</text>
+<text x="52" y="232" font-size="168" font-weight="700" text-anchor="start" fill="#191919">211</text>
 <text x="58" y="276" font-size="24" font-weight="600" text-anchor="start" fill="#191919">tokens per second</text>
 <text x="58" y="306" font-size="17" font-weight="400" text-anchor="start" fill="#666666">30 everyday questions, 150 W per card</text>
 <rect x="40" y="346" width="360" height="94" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
 <text x="60" y="392" font-size="34" font-weight="700" text-anchor="start" fill="#191919">5×</text>
 <text x="60" y="422" font-size="16" font-weight="400" text-anchor="start" fill="#666666">as fast as llama.cpp on the same cards</text>
 <rect x="420" y="346" width="360" height="94" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
-<text x="440" y="392" font-size="34" font-weight="700" text-anchor="start" fill="#191919">2,319</text>
+<text x="440" y="392" font-size="34" font-weight="700" text-anchor="start" fill="#191919">2,411</text>
 <text x="440" y="422" font-size="16" font-weight="400" text-anchor="start" fill="#666666">tokens per second while reading</text>
 <rect x="800" y="346" width="360" height="94" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
-<text x="820" y="392" font-size="34" font-weight="700" text-anchor="start" fill="#191919">0.69 Wh</text>
+<text x="820" y="392" font-size="34" font-weight="700" text-anchor="start" fill="#191919">0.64 Wh</text>
 <text x="820" y="422" font-size="16" font-weight="400" text-anchor="start" fill="#666666">at the wall for 1,000 written tokens</text>
 </svg>

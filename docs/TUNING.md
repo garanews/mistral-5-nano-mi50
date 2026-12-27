@@ -15,7 +15,7 @@
 | ✅ | Nearly everything but the experts in 8 instead of 16 bit | +26 % |
 | ✅ | Guess one token ahead (after 6,099 tokens even +36 %) | +18 % |
 | ✅ | Merge small kernels: experts, mixer, shared expert | +13 % |
-| ✅ | Write directly into the other card instead of the original's way through system RAM ² | +11 % |
+| ✅ | Write directly into the other card instead of through system RAM, as in our first version ² | +11 % |
 | ✅ | Faster mixer kernels for the pass that checks two tokens | +6 % |
 | ✅ | Record the sequence of kernels once and replay it | +5 % |
 | ✅ | Smaller packets between the cards, BF16 instead of FP32 | +5 % |
@@ -79,7 +79,16 @@ The rest of that night went into shorter machine code. It started with [a questi
 
 The words stay the same for the same seed: 24 of 24 runs of `nemochonk-tp2` (6 of them with the way out forced), and 33 of 33 HumanEval+ answers (18,794 tokens) through the server. `check_top` in `tests/nemochonk-tp2.cpp` found the exact candidates in every row it checked. If more than 16 candidates fall into one workgroup, the step uses the former kernel. `QZ_TOP64_CAP=2` forces that way out, for tests.
 
-This came from [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/2), the first improvement from outside. On our cards, at 150 W, it brought 13 to 15 % with one token guessed ahead and 7 to 8 % without, after 28,000 tokens 11 and 7 %: [MEASUREMENTS](MEASUREMENTS.md#with-randomness).
+**Added on 27 December,** measured from the 24th on in mode `full`, with the same words in every run.
+
+| | Change | Switch | Plain | Guessing |
+|---|---|---|---:|---:|
+| ✅ | The guess first looks at one bit per weight, and only the two best of every 64 rows are computed in full. A wrong guess costs time, never a word: the check decides. | `SIEVE` | −0.5 % | +2.4 to 3.2 % |
+| ✅ | Another order of the same instructions in 31 kernels: [how we found it](#the-order-of-instructions) | | +0.8 to 0.9 % | +0.2 to 0.3 % |
+| ✅ | With randomness: neighbouring words go to different groups of the search. The way out to the former kernel was not needed once in our runs, before it was up to one of five steps | `top64` | 0 to +0.5 % | 0 to +0.5 % |
+| ✅ | A processor core that waits for a card sleeps 5 microseconds between two looks. Saves 18 W at the wall, because no core runs at full speed just to wait | `QZ_PAUSE` | −0.1 to −0.2 % | −0.1 to −0.3 % |
+
+The first improvement from outside came from [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/2): `top64`. On our cards, at 150 W, it brought 13 to 15 % with one token guessed ahead and 7 to 8 % without, after 28,000 tokens 11 and 7 %: [MEASUREMENTS](MEASUREMENTS.md#with-randomness).
 
 ## Reading on two cards
 
@@ -95,10 +104,25 @@ This came from [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/2
 | ✅ | Router and expert sums in FP32 instead of FP16 ¹ | `DICHT32`, `SLOT32` | −1 % |
 | ✅ | Shorter machine code, inputs spread over four banks of local memory | | +3 % |
 | ✅ | Weights through scalar registers when at least 64 groups share them, and a fixed order of the kernels in memory ³ | `QZ_PF_SKALAR` | +0.9 % |
+| ✅ | Another [order of instructions](#the-order-of-instructions) in the reading kernels, 27 December | | +4.8 % |
 
 ³ The order (`patches/kernel-order-2.txt`) follows the path of one token. It does not make the kernels faster. It keeps new kernels from moving the old ones around, which alone can change the speed by about 1 %.
 
 ¹ These round differently from the kernels we had before. All of them together are closer to the exact path: [MEASUREMENTS](MEASUREMENTS.md#how-exact-is-it).
+
+## The order of instructions
+
+The compiler has to put the instructions of a kernel into some order, and it guesses what is fast. It does not measure. So we did, on 27 December:
+
+1. A program translates every kernel into many versions. The calculation stays the same, only the order of the machine instructions differs: another strategy of the compiler, or an empty barrier somewhere in a hot loop.
+2. The real engine runs, and at every launch of a kernel one of its versions is picked at random. The profiler times each launch.
+3. The best version of each kernel has to win again in a second run. The first run alone is not enough: with hundreds of versions, some look good by chance.
+
+We tried 1,721 different versions of 28 kernels, over 5 million launches. 20 of the 31 kernels below come from this search. For the other 11 we only compared the compiler's own strategies, in a smaller first test. The three largest reading kernels became 4 to 6.5 % faster, small ones up to 8 %. A wrong order can cost a lot: one strategy made a kernel 44 % slower. A second round with 2,001 more versions found only about 0.5 %, which is within the noise, so we left it out.
+
+**Measure in the running engine.** The same kernel replayed alone took 36 instead of 27 microseconds, and the differences between its versions were two to three times smaller.
+
+The build puts them in: [`patches/kernel-variants-2.txt`](../patches/kernel-variants-2.txt) is the list, [`scripts/reorder-kernels.py`](../scripts/reorder-kernels.py) does the work. Kernels that write into the other card are never touched. The programs that search for the versions are not in this repository yet.
 
 ## Four cards
 
@@ -106,7 +130,7 @@ Measured on Oktay's machine with four MI50 at 150 W. **Preliminary:** one of the
 
 | | Writing | Effect |
 |---|---|---:|
-| ✅ | The cards tell each other when data has arrived. Before, the computer waited at every exchange, 38 of 64 ms per token | 3.8 times |
+| ✅ | The cards tell each other when data has arrived. Before, the computer waited at every exchange, 38 of 64 ms per token. The waiting alone does not explain the whole gain | 3.8 times |
 | ✅ | Everything but the experts in 8 instead of 16 bit | +27 % |
 | ✅ | A kernel sends its result itself (`POST`, `POST2`) | +5.6 %, guessing +12 % |
 | ✅ | Fetch arriving data in one go (`ZUGLEICH`) | +11 to 12 %, guessing +7 to 8 % |
@@ -142,6 +166,8 @@ Measured on Oktay's machine with four MI50 at 150 W. **Preliminary:** one of the
 | | Change | Before | After |
 |---|---|---:|---:|
 | ✅ | New question about the same 14,000-token text (`ends`) | 6.2 s | 0.9 s |
+| ✅ | A short question while a long answer is being written for somebody else: first word (`PAIR`). The long answer had 3,000 tokens before, 1,500 after | 13.7 s | 0.10 s |
+| ✅ | Going on with a chat of 65,000 tokens after somebody else used the server: first word (`PARK_GB`) | 30 s | 0.5 to 1.2 s |
 | ✅ | Server ready after start, weights loaded in parallel | 205 s | 90 s |
 | ✅ | A limit for thinking, 8,192 tokens (`THINK_LIMIT`): benchmark tasks that end without an answer ² | 24 of 524 | 0 of 524 |
 
@@ -176,5 +202,6 @@ Measured on Oktay's machine with four MI50 at 150 W. **Preliminary:** one of the
 | | Idea | From |
 |---|---|---|
 | ⬜ | A chat server for four cards | |
+| ⬜ | Three or four chats in one step. Two already work, more of them take turns | |
 | ⬜ | While reading, skip the padding for experts that have no token | GCNStrata |
 | ⬜ | Context memory in 8 bit, saves card memory | |

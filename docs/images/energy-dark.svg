@@ -1,16 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="218" viewBox="0 0 640 218" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
 <title id="t">Energy for 1,000 tokens</title>
-<desc id="d">writing, one token guessed ahead: 0.69 Wh; writing, plain: 0.78 Wh; reading: 0.06 Wh</desc>
+<desc id="d">writing, one token guessed ahead: 0.64 Wh; writing, plain: 0.74 Wh; reading: 0.05 Wh</desc>
 <rect width="640" height="218" rx="12" fill="#0d1117"/>
 <text x="24" y="36" font-size="21" font-weight="600" text-anchor="start" fill="#efefef">Energy for 1,000 tokens, whole computer</text>
-<text x="24" y="60" font-size="15" font-weight="400" text-anchor="start" fill="#9c9c9c">At the wall, two cards at a 150 W limit, 24 December 2026</text>
+<text x="24" y="60" font-size="15" font-weight="400" text-anchor="start" fill="#9c9c9c">At the wall, two cards at a 150 W limit, 27 December 2026</text>
 <text x="24" y="97" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">writing, one token guessed ahead</text>
-<path d="M24,103h420.6a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-420.6z" fill="#3987e5"/>
-<text x="459" y="116" font-size="16" font-weight="600" text-anchor="start" fill="#efefef">0.69 Wh</text>
+<path d="M24,103h411.1a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-411.1z" fill="#3987e5"/>
+<text x="449" y="116" font-size="16" font-weight="600" text-anchor="start" fill="#efefef">0.64 Wh</text>
 <text x="24" y="139" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">writing, plain</text>
 <path d="M24,145h476.0a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-476.0z" fill="#1f4a78"/>
-<text x="514" y="158" font-size="16" font-weight="600" text-anchor="start" fill="#efefef">0.78 Wh</text>
+<text x="514" y="158" font-size="16" font-weight="600" text-anchor="start" fill="#efefef">0.74 Wh</text>
 <text x="24" y="181" font-size="15" font-weight="400" text-anchor="start" fill="#efefef">reading</text>
-<path d="M24,187h32.9a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-32.9z" fill="#1f4a78"/>
-<text x="71" y="200" font-size="16" font-weight="600" text-anchor="start" fill="#efefef">0.06 Wh</text>
+<path d="M24,187h28.4a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-28.4z" fill="#1f4a78"/>
+<text x="66" y="200" font-size="16" font-weight="600" text-anchor="start" fill="#efefef">0.05 Wh</text>
 </svg>

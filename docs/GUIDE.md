@@ -6,7 +6,7 @@ At the end of this page Mistral 5 Nano answers on your two MI50s. You do not fla
 
 - The cooling, the power limit, the emergency shutdown and the container come from our first repository, [flash-next-mi50](https://github.com/mi50-lab/flash-next-mi50). We use our own versions of them every day. The cleaned-up files in this repository ran once, see step 5.
 - **We built the engine once more in an empty Ubuntu 24.04** on another computer, with exactly the commands from step 8. It took six minutes, and all kernels were the checked ones. That computer has no MI50, so it could not start the model.
-- The engine has run this way (mode `safe`) on our cards on 24 December 2026. **We could not test unmodified cards ourselves:** ours already had the new VBIOS and our own kernel, only the direct access between the cards was switched off. On 26 December somebody else rebuilt it with the original VBIOS and a stock kernel, and it worked: [issue 1](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1). We expect about the same speed: we compared the two firmware files, and clocks, power limits and memory timings are the same in both. If you try it there, please open an issue and say how it went, also if it failed.
+- The engine has run this way (mode `safe`) on our cards on 24 and 27 December 2026. **We could not test unmodified cards ourselves:** ours already had the new VBIOS and our own kernel, only the direct access between the cards was switched off. On 26 December somebody else rebuilt it with the original VBIOS and a stock kernel, and it worked: [issue 1](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1). We expect about the same speed: we compared the two firmware files, and clocks, power limits and memory timings are the same in both. If you try it there, please open an issue and say how it went, also if it failed.
 
 Words used here: the *host* is the machine with the cards. `t/s` means tokens per second. *Reading* is processing your prompt, *writing* is generating the answer.
 
@@ -40,7 +40,7 @@ Words used here: the *host* is the machine with the cards. `t/s` means tokens pe
 - **Our duct:** made by Oktay ([Oki92](https://github.com/Oki92)) with AI assistants, and printed by Oktay. One 120 mm fan plate feeds both cards through a divided funnel. Flange shape, hole pattern and duct outline come from apalazzi's [Thingiverse design 7169745](https://www.thingiverse.com/thing:7169745), which is a remix of priornextgen's [design 6636428](https://www.thingiverse.com/thing:6636428). Because of the licences of these two designs, our duct is not in this repository.
 - **To print one yourself,** start from those two designs. Look at the pictures first to see whether they fit your cards. 7169745 is a shroud for one card and one 120 mm fan. A 120 mm fan is wider than the 60.96 mm between our cards, so check the space first if you need two. We have not tried these shrouds as they are.
 - **Fan connector:** our two fans hang on one connector of the board. Together they need 0.66 A according to the maker, and possibly more for a moment when they start. Look up in your board's manual how much one fan connector may deliver.
-- **Fan speed:** set the fan connector to full speed in the BIOS. Then the cards stay cool even if no software runs.
+- **Fan speed:** set the fan connector to full speed in the BIOS. Then the cards get all the air your fans can give, even if no software runs. Step 12 shows whether that is enough.
 
 **Check:** **every** fan turns at full speed, and you can feel air coming out at the other end of **both** cards. The board may show the speed of only one of two fans on the same connector, so look at both.
 
@@ -108,7 +108,7 @@ To undo this, remove the line, run the `update-initramfs` command again and rebo
 
 ## 5. Power limit: 150 W
 
-**Why:** our cards start with 225 W. We measured everything at 150 W and recommend it. For the first test of your cooling, begin with 125 W, as we did. Step 12 raises it.
+**Why:** our cards start with 225 W. Our main measurements were made at 150 W. [Less works too](MEASUREMENTS.md#which-power-limit-saves-most) and costs little speed. For the first test of your cooling, begin with 125 W, as we did. Step 12 raises it.
 
 First write down your two addresses for the scripts, with one space between them. Then they never change another card:
 
@@ -176,7 +176,7 @@ sudo env DRY_RUN=1 /usr/local/sbin/mi50-guard.sh
 
 Expected: one line with `cards=2 readings=6`, the highest temperature, `limit=85`, all six values and, at the end, `from the cards`. The line after it says `check complete: 2 cards, addresses as expected`.
 
-**Go on only if** both addresses appear with all six temperatures below 80 °C and `limit=85`. **Stop if** there is a warning, a missing value, `incomplete check`, `Invalid guard setting`, `nothing to check` or `would power off`. Write all settings as whole numbers without units. Otherwise switch it on:
+**Go on only if** both addresses appear with all six temperatures below 80 °C and `limit=85`. **Stop if** there is a warning, a missing value, `incomplete check`, `Invalid guard setting`, `nothing to check` or `would power off`. Write all settings as whole numbers without units. When every check has passed, switch it on:
 
 ```
 sudo install -m 644 host/mi50-guard.service host/mi50-guard.timer /etc/systemd/system/
@@ -371,7 +371,7 @@ cd "$HOME/mistral-mi50"
 (for i in 1 2 3; do tools/everyday.py || exit 1; done) && echo "all three rounds done"      # stops at the first error
 ```
 
-Each round asks 30 everyday questions, one after the other, and prints the speed of each. All three have to end with a line `30 questions, …` and one `median of the questions …`, and the very last line has to be `all three rounds done`. One round takes about four minutes, and our temperatures needed that long to level off. Watch all six temperatures on the host until they stop rising. **Stop the server if** one of them reaches 80 °C, if a reading is missing, if the display stops updating, or if a fan stops or blows weakly. Then check the kernel log once more, as above.
+Each round asks 30 everyday questions, one after the other, and prints the speed of each. All three have to end with a line `30 questions, …` and one `median of the questions …, 0 answers cut off at the limit`, and the very last line has to be `all three rounds done`. One round takes about four minutes, and our temperatures needed that long to level off. Watch all six temperatures on the host until they stop rising. **Stop the server if** one of them reaches 80 °C, if a reading is missing, if the display stops updating, or if a fan stops or blows weakly. Then check the kernel log once more, as above.
 
 **Raise the limit to 150 W only if all of that was fine.** Stop the server. On the host:
 
@@ -386,9 +386,9 @@ Expected: `0000:03:00.0: cap 150 W (max … W)`, and the same for `0000:06:00.0`
 
 **Why:** an old card can compute a wrong number now and then without any error message. In the two-hour test on Oktay's machine it happened on one of four cards.
 
-**The quick check,** with the server stopped: `MODELS=$HOME/models tools/measure.sh`. The last column of its table must say `as expected` in every line: your cards then wrote the same words as ours. `DIFFERENT from pass to pass` means that your cards do not repeat their own results, and that is a bad sign. `DIFFERENT from ours` can also come from another compiler or model file. The check only covers a few minutes.
+**The quick check,** with the server stopped: `MODELS=$HOME/models tools/measure.sh`. The last column of its table must say `as expected` in every line: your cards then wrote the same words as ours. `DIFFERENT from pass to pass` means that your cards do not repeat their own results, and that is a bad sign. `DIFFERENT from ours` can also come from another compiler or model file. The check only covers a few minutes, and it runs both cards together, so it does not tell you which one is wrong.
 
-**The thorough test** runs two hours on each card by itself and compares every single number: [CARD-TEST](CARD-TEST.md). Its program is not in this repository yet, it follows. Neither test proves that a card is good. They only find bad ones.
+**The thorough test** runs two hours on each card by itself and compares the words and the probabilities behind them: [CARD-TEST](CARD-TEST.md). Its program is not in this repository yet, it follows. Neither test proves that a card is good. They only find bad ones.
 
 ## 14. What speed to expect
 
@@ -396,13 +396,13 @@ All values at 150 W per card, in t/s, without randomness:
 
 | | Reading | Writing | Writing, one token guessed ahead |
 |---|---:|---:|---:|
-| four short questions, average | – | 172 | 207 |
-| after 6,099 tokens | 2,319 | 164 | 225 |
-| after 14,023 tokens | 2,312 | 160 | 220 |
+| four short questions, average | – | 172 | 211 |
+| after 6,099 tokens | 2,411 | 164 | 230 |
+| after 14,023 tokens | 2,403 | 160 | 223 |
 
-Through the server, the 30 questions of `tools/everyday.py` gave 209 tokens per second. **You can repeat that** with the server running: `tools/everyday.py`, as in step 12. **The speeds in the table** come from another program, and for that one the server has to be stopped: `MODELS=$HOME/models tools/measure.sh`. The last column of its table says whether your cards wrote the same words as ours. Without randomness they should, so this is also a test of your build and your cards.
+Through the server, the 30 questions of `tools/everyday.py` gave 211 tokens per second. **You can repeat that** with the server running: `tools/everyday.py`, as in step 12. **The speeds in the table** come from another program, and for that one the server has to be stopped: `MODELS=$HOME/models tools/measure.sh`. The last column of its table says whether your cards wrote the same words as ours. Without randomness they should, so this is also a test of your build and your cards.
 
-With randomness, as the server answers by default, the same 30 questions gave 200 tokens per second: `tools/everyday.py --seed 101`.
+With randomness, as the server answers by default, the same 30 questions gave 205 tokens per second: `tools/everyday.py --seed 101`.
 
 Your numbers will differ with your text. [MEASUREMENTS](MEASUREMENTS.md) says what we measured and how.
 
@@ -451,7 +451,7 @@ You do not need any of this to use the model.
 
 ### One sensor service and quieter fans
 
-Full fan speed is loud, but safe. So do this only when everything else works. All commands run on the host, in the folder `mistral-mi50`.
+Full fan speed is loud, but it does not depend on any software. So do this only when everything else works. All commands run on the host, in the folder `mistral-mi50`.
 
 **The sensor service.** [`host/mi50-sensors.py`](../host/mi50-sensors.py) reads all sensors every 5 seconds and writes them to a file. Use it if more than one program wants to know the temperatures: with several readers at once, our cards reported errors.
 

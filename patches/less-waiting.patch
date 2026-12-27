@@ -1,0 +1,930 @@
+diff --git a/docs/configuration.md b/docs/configuration.md
+index d3bbf19..0161409 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -43,8 +43,9 @@ variable is on for any value but `0`.
+ 
+ | Variable | Default | Effect |
+ |---|---|---|
+-| `QZ_API_KEY_FILE` | unset | Path of a file holding one access key (`chmod 600`). Once a key is set, every endpoint but `/health` and `/v1/health` answers 401 unless the request carries `Authorization: Bearer <key>` (or `X-API-Key`). The file is the shape a key on a shared machine should take: it can be readable by no one else, while an environment is readable through `/proc` by whoever can read the process |
++| `QZ_API_KEY_FILE` | unset | Path of a file holding access keys, one a line, each opens the server (`chmod 600`). Once a key is set, every endpoint but `/health` and `/v1/health` answers 401 unless the request carries `Authorization: Bearer <key>` (or `X-API-Key`). The file is the shape a key on a shared machine should take: it can be readable by no one else, while an environment is readable through `/proc` by whoever can read the process |
+ | `QZ_API_KEY` | unset | The key itself, for a test; `QZ_API_KEY_FILE` wins when both are set. Neither set: the server answers unauthenticated, as it always did, and the start-up line says `no key` |
++| `QZ_MAX_TOKENS` | `4096` | How long a chat answer may get, thinking included, when the request names no `max_tokens`. Raise it for a model that thinks, and for clients that send no limit |
+ | `QZ_FORCE_GREEDY` | off | The server decodes every request greedily, ignoring its sampling fields (for A/B runs of clients that always sample) |
+ | `QZ_DEVICES` | `0,1` | The cards to use, as HIP ordinals: two, or four with `QZ_TP=4` (`0,1,2,3`). On a machine with other GPUs the server first hides the non-gfx906 cards, so ordinals count gfx906 cards only |
+ | `QZ_TP` | `2` | Card count, `2` or `4`; the library must be built for it (`make tp4` for 4). The server's `--tp` sets it |
+diff --git a/quartz/arch/nemochonk/head_sieve.h b/quartz/arch/nemochonk/head_sieve.h
+new file mode 100644
+index 0000000..c144c8c
+--- /dev/null
++++ b/quartz/arch/nemochonk/head_sieve.h
+@@ -0,0 +1,123 @@
++#pragma once
++// The draft head in one launch. Every wave scores 64 rows with one bit per weight (its sign, one factor per row), takes the
++// two best of them and computes only those two exactly, with the same sums as k_nc_q8_rows. A winner that the rough score
++// misses costs a guess, never an answer: the check round decides.
++// The input is split into bit planes: sum(sign*x) = 2*sum(x where the sign is +) - sum(x), and the sum over one plane of 32
++// weights is one popcount.
++#include "summen72.h"
++namespace nc { namespace sieve {
++constexpr int K=3072, Words=K/32, Planes=8;
++constexpr int blocks(int rows) { return (rows+63)/64; }
++#define NC_SIEVE_CONST __attribute__((address_space(4)))
++struct Input { unsigned plane[Words/4][Planes][4]; int sum; };   // plane order: four words of every plane together
++
++// Once at load: sign bits [block of 64 rows][24][64 rows] of four words, and the mean size of a row's weights.
++__global__ void __launch_bounds__(256) k_nc_sieve_build(const int8_t *q,const __half *s,int rows,uint4 *bits,float *factor) {
++    const int r=blockIdx.x*4+threadIdx.x/64, lane=threadIdx.x&63;
++    if (r>=rows) return;
++    float size=0;
++    unsigned *out=(unsigned*)(bits+(size_t)(r/64)*(Words/4)*64);
++    for (int j=0;j<K/64;j++) {
++        const int i=j*64+lane, c=q[(size_t)r*K+i];
++        size+=abs(c)*__half2float(s[(size_t)r*(K/32)+i/32]);
++        const unsigned long long m=__ballot(c>=0);
++        if (lane<2) out[(size_t)((2*j+lane)/4*64+r%64)*4+(2*j+lane)%4]=(unsigned)(m>>(32*lane));
++    }
++    size=nc_wsum64(size);
++    if (!lane) factor[r]=size/K;
++}
++
++// The input as 8-bit numbers with one common factor, which the order of the rows does not need.
++__global__ void __launch_bounds__(256) k_nc_sieve_input(const float *x,Input *out) {
++    const int t=threadIdx.x, lane=t&63;
++    __shared__ float top[4];
++    __shared__ int part[4];
++    float v[K/256], m=0;
++    #pragma unroll
++    for (int j=0;j<K/256;j++) { v[j]=x[j*256+t]; m=fmaxf(m,fabsf(v[j])); }
++    #pragma unroll
++    for (int o=32;o;o>>=1) m=fmaxf(m,__shfl_xor(m,o,64));
++    if (!lane) top[t/64]=m;
++    __syncthreads();
++    m=fmaxf(fmaxf(top[0],top[1]),fmaxf(top[2],top[3]));
++    const float f=m>0?127.f/m:0.f;
++    int sum=0;
++    #pragma unroll
++    for (int j=0;j<K/256;j++) {
++        const int c=(int)rintf(v[j]*f), first=(j*256+t-lane)/32;
++        sum+=c;
++        #pragma unroll
++        for (int p=0;p<Planes;p++) {
++            const unsigned long long b=__ballot((c>>p)&1);
++            if (lane<2) { const int w=first+lane; out->plane[w/4][p][w%4]=(unsigned)(b>>(32*lane)); }
++        }
++    }
++    #pragma unroll
++    for (int o=32;o;o>>=1) sum+=__shfl_xor(sum,o,64);
++    if (!lane) part[t/64]=sum;
++    __syncthreads();
++    if (!t) out->sum=part[0]+part[1]+part[2]+part[3];
++}
++
++// Size: that many loads of four words are on their way while the ones before are counted. The asm lines keep the compiler
++// from sending all of them first, which would take 96 registers and leave room for two waves only.
++#ifdef __clang__
++typedef unsigned u32x16 __attribute__((ext_vector_type(16),aligned(4)));
++#else
++struct u32x16 { unsigned v[16]; unsigned operator[](int i) const { return v[i]; } }; // host syntax check
++#endif
++template<int Size=4>
++__global__ void __launch_bounds__(256) k_nc_sieve(const uint4 *bits,const float *factor,const Input *input,
++        const int8_t *aq,const float *as,const int8_t *qv,const __half *qs,int rows,float *logits) {
++    const int lane=threadIdx.x&63, block=__builtin_amdgcn_readfirstlane(blockIdx.x*4+threadIdx.x/64);
++    if (block*64>=rows) return;
++    const uint4 *w=bits+(size_t)block*(Words/4)*64+lane;
++    const NC_SIEVE_CONST u32x16 *in=(const NC_SIEVE_CONST u32x16*)input;
++    constexpr int Steps=Words/4;
++    int n[Planes]{};
++    uint4 v[Size],next[Size];
++    #pragma unroll
++    for (int j=0;j<Size;j++) next[j]=w[j*64];
++    u32x16 lo=in[0], hi=in[1];
++    #pragma unroll
++    for (int j=0;j<Steps;j++) {
++        if (j%Size==0) {
++            #pragma unroll
++            for (int i=0;i<Size;i++) v[i]=next[i];
++            asm volatile("" : "+v"(n[0]),"+v"(n[1]),"+v"(n[2]),"+v"(n[3]),"+v"(n[4]),"+v"(n[5]),"+v"(n[6]),"+v"(n[7]) : "v"(v[Size-1].w) : "memory");
++            if (j+Size<Steps) {
++                #pragma unroll
++                for (int i=0;i<Size;i++) next[i]=w[(j+Size+i)*64];
++            }
++        }
++        const u32x16 a=lo, b=hi;
++        if (j+1<Steps) {
++            const NC_SIEVE_CONST u32x16 *q=in+2*(j+1);
++            asm volatile("" : "+s"(q) : "s"(a), "s"(b));
++            lo=q[0]; hi=q[1];
++        }
++        const uint4 x=v[j%Size];
++        #pragma unroll
++        for (int p=0;p<Planes;p++) {
++            const auto &s=p<4?a:b;
++            const int o=p%4*4;
++            n[p]+=__popc(x.x&s[o]); n[p]+=__popc(x.y&s[o+1]); n[p]+=__popc(x.z&s[o+2]); n[p]+=__popc(x.w&s[o+3]);
++        }
++    }
++    int sum=-n[7]*128;
++    #pragma unroll
++    for (int p=0;p<7;p++) sum+=n[p]<<p;
++    const int r=block*64+lane;
++    float rough=r<rows ? (2*sum-input->sum)*factor[r] : -1e30f, value=-1e30f;
++    #pragma unroll
++    for (int k=0;k<2;k++) {
++        float top=rough;
++        #pragma unroll
++        for (int o=32;o;o>>=1) top=fmaxf(top,__shfl_xor(top,o,64));
++        const int l=(__ffsll(__ballot(rough==top))-1)&63;
++        const float exact=nc_wsum64(s72::one({aq,as,qv,qs},K,block*64+l));
++        if (lane==l) { value=exact; rough=-2e30f; }
++    }
++    if (r<rows) logits[r]=value;   // the rows left out can not win, so the choice after this stays as it is
++}
++}}
+diff --git a/quartz/arch/nemochonk/host_wait.h b/quartz/arch/nemochonk/host_wait.h
+new file mode 100644
+index 0000000..500ff4e
+--- /dev/null
++++ b/quartz/arch/nemochonk/host_wait.h
+@@ -0,0 +1,58 @@
++#pragma once
++// How a host thread waits for a card or for another host thread. Same code for two and four cards.
++// QZ_PAUSE=<microseconds>, 0 to 100: sleep that long between two looks. 0 (default) keeps looking
++// without a pause, which holds one CPU core awake per waiting thread.
++// QZ_PAUSE_THREADS=0: pause only while waiting for a card. Threads that wait for each other keep looking.
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <sys/prctl.h>
++#include <unistd.h>
++
++namespace host_wait {
++inline int read_pause() {
++    const char *v = getenv("QZ_PAUSE");
++    if (!v) return 0;
++    char *end = nullptr;
++    const long us = strtol(v, &end, 10);
++    char again[8];
++    if (us >= 0 && us <= 100) snprintf(again, sizeof again, "%ld", us);
++    if (us < 0 || us > 100 || strcmp(again, v)) {
++        fprintf(stderr, "QZ_PAUSE needs a whole number of microseconds, 0 to 100\n");
++        _exit(1);
++    }
++    fprintf(stderr, "QZ_PAUSE=%ld (us between two looks of a waiting host thread)\n", us);
++    return int(us);
++}
++inline int pause_us() {
++    static const int us = read_pause();
++    return us;
++}
++inline bool read_threads() {
++    const char *v = getenv("QZ_PAUSE_THREADS");
++    if (!v) return true;
++    if (strcmp(v, "0") && strcmp(v, "1")) {
++        fprintf(stderr, "QZ_PAUSE_THREADS needs 0 or 1\n");
++        _exit(1);
++    }
++    fprintf(stderr, "QZ_PAUSE_THREADS=%s (1: host threads waiting for each other pause too)\n", v);
++    return *v == '1';
++}
++inline bool threads_too() {
++    static const bool on = read_threads();
++    return on;
++}
++// False: no pause wanted, the caller waits as before.
++inline bool nap() {
++    const int us = pause_us();
++    if (!us) return false;
++    // Linux may stretch a sleep by 50 us unless the thread asks for less (in ns).
++    static thread_local const int slack = prctl(PR_SET_TIMERSLACK, 1000UL, 0UL, 0UL, 0UL);
++    (void) slack;
++    const timespec t{0, us * 1000L};
++    nanosleep(&t, nullptr);
++    return true;
++}
++inline bool nap_threads() { return threads_too() && nap(); }
++}
+diff --git a/quartz/arch/nemochonk/nc_engine.h b/quartz/arch/nemochonk/nc_engine.h
+index cd3e267..a287e69 100644
+--- a/quartz/arch/nemochonk/nc_engine.h
++++ b/quartz/arch/nemochonk/nc_engine.h
+@@ -57,6 +57,7 @@ static __global__ void __launch_bounds__(64) k_nc_gdp_out_norm_pf_q8(
+ #include "pf_wire.h"
+ #include "summen72.h"
+ #include "index_inputs.h"
++#include "head_sieve.h"
+ #include "q8_rows.h"
+ #include "wy_state.h"
+ #include "nc_q4_load.h"
+@@ -222,6 +223,11 @@ struct nc_card {
+ 
+     // Head / logits
+     float * logits = nullptr;
++#if QZ_NC == 2
++    uint4 *sieve_bits=nullptr;
++    float *sieve_factor=nullptr;
++    sieve::Input *sieve_input=nullptr;
++#endif
+     float * argmax_v = nullptr;
+     int32_t * argmax_i = nullptr;
+     int32_t * out_ids_d = nullptr;
+@@ -835,6 +841,9 @@ struct nc_engine {
+                 K.a_bf16, K.w_f16, K.c_f16, K.pf_Ag, K.pf_sag, K.cy_ly_d, K.cy_args_d, K.bar_cnt, K.prof_cy_d
+             };
+             for (void * p : bufs) if (p) (void) qz_dfree(p);
++#if QZ_NC == 2
++            for (void *p : {(void*)K.sieve_bits,(void*)K.sieve_factor,(void*)K.sieve_input}) if (p) (void)qz_dfree(p);
++#endif
+             if (K.rb) (void) rocblas_destroy_handle(K.rb);
+             if (K.rb_work) (void) qz_dfree(K.rb_work);
+ #if QZ_NC == 2
+@@ -1696,6 +1705,18 @@ struct nc_engine {
+                     bytes += size_t(blocks)*34;
+                 };
+                 pack(K.output);
++                if (exact_one("QZ_TP2_SIEVE")) {
++                    if (!out_remapped || !K.output.decode_v || K.output.four.codes || D!=sieve::K)
++                        push::fail("QZ_TP2_SIEVE needs QZ_TP2_DHEAD=1 and the Q8 head");
++                    const size_t words=(size_t)sieve::blocks(dhead_n)*(sieve::Words/4)*64;
++                    NC_CHECK(qz_dmalloc(&K.sieve_bits,words*sizeof(uint4),"tp2 sieve"));
++                    NC_CHECK(qz_dmalloc(&K.sieve_factor,(size_t)dhead_n*sizeof(float),"tp2 sieve"));
++                    NC_CHECK(qz_dmalloc(&K.sieve_input,sizeof(sieve::Input),"tp2 sieve"));
++                    NC_CHECK(hipMemsetAsync(K.sieve_bits,0,words*sizeof(uint4),K.st));
++                    sieve::k_nc_sieve_build<<<(dhead_n+3)/4,256,0,K.st>>>(K.output.decode_v,K.output.decode_s,dhead_n,K.sieve_bits,K.sieve_factor);
++                    NC_CHECK(hipGetLastError());
++                    if (!c) fprintf(stderr,"QZ_TP2_SIEVE=1 (%d rows, %.1f MB per card)\n",dhead_n,words*sizeof(uint4)/1e6);
++                }
+                 // Release the head before allocating the remaining Q8 shadows.
+                 if (use_four && free_f16) {
+                     NC_CHECK(hipStreamSynchronize(K.st));
+@@ -3390,6 +3411,10 @@ struct nc_engine {
+             throw nc_error{};
+         }
+         const bool use_dhead = draft && trial.dhead;
++        if (use_dhead && trial.sieve && !(C[0].sieve_bits && C[1].sieve_bits)) {
++            fprintf(stderr, "TP2: +sieve requires QZ_TP2_SIEVE=1 at load time\n");
++            throw nc_error{};
++        }
+         // Draft touches only block 40. Leave the main views in place.
+         if (use_four && !draft) for (auto &pool:trunk) pool.select(!prompt && (m==1 || verifying));
+ #endif
+@@ -5054,7 +5079,13 @@ struct nc_engine {
+                         K.streams + (size_t)(m-rows)*3*D,K.hc_head_read,K.output_norm,K.cur,D,hp.rms_eps,rows);
+                 }
+             }
+-            gemm(c,K.cur,head_w,logits,rows,1.0f,head_q8);
++            if (use_dhead && trial.sieve) {
++                k_nc_quant_q8<<<(D+255)/256,256,0,K.st>>>(K.cur,K.aq_sh_mid,K.as_sh_mid,D,1);
++                sieve::k_nc_sieve_input<<<1,256,0,K.st>>>(K.cur,K.sieve_input);
++                sieve::k_nc_sieve<><<<(sieve::blocks(dhead_n)+3)/4,256,0,K.st>>>(K.sieve_bits,K.sieve_factor,K.sieve_input,
++                    K.aq_sh_mid,K.as_sh_mid,K.output.decode_v,K.output.decode_s,dhead_n,logits);
++            } else
++                gemm(c,K.cur,head_w,logits,rows,1.0f,head_q8);
+             const int valid = use_dhead ? dhead_n
+                 : (out_remapped ? nvl : std::min(nvl, std::max(0, hp.n_vocab - c * nvl)));
+             if (use_argmax64) {
+diff --git a/quartz/arch/nemochonk/nc_host.h b/quartz/arch/nemochonk/nc_host.h
+index ac8768e..b22e593 100644
+--- a/quartz/arch/nemochonk/nc_host.h
++++ b/quartz/arch/nemochonk/nc_host.h
+@@ -52,6 +52,7 @@ struct trial_set {
+     bool routerf16 = false;  // TP2 decode: FP16 router weights (multi-row LDS)
+     bool rbf16 = false;     // TP2 decode/verify: lossless BF16 router loads
+     bool wyscan = false;     // TP2 prefill: coalesced WQT/U/out & 48-block WY scan (bit-exact)
++    bool sieve = false;      // TP2 draft: one bit per weight finds two rows of 64, only those get the exact sum
+     bool wyinv = false;      // TP2 prefill: 3x16 parallel block inversion in WY prep
+     bool backq8 = false;     // TP2 decode/verify: fuse routed RMSNorm slice + Q8 quant for latent_up
+     bool actq8 = false;      // TP2 decode/verify: fuse ReLU^2-clamp16 + Q8 quant for FFN/shared down
+@@ -87,6 +88,7 @@ struct trial_set {
+         if (name == "topkpos") return topkpos = true;
+         if (name == "woq8") return woq8 = true;
+         if (name == "dhead") return dhead = true;
++        if (name == "sieve") return sieve = true;
+         if (name == "routerf16") return routerf16 = true;
+         if (name == "rbf16") return rbf16 = true;
+         if (name == "wyscan") return wyscan = true;
+diff --git a/quartz/arch/nemochonk/nc_model.cpp b/quartz/arch/nemochonk/nc_model.cpp
+index f99ad31..00c330b 100644
+--- a/quartz/arch/nemochonk/nc_model.cpp
++++ b/quartz/arch/nemochonk/nc_model.cpp
+@@ -482,7 +482,8 @@ qz_ctx * qz_nemochonk_create(const char * path, const qz_create_opts & o) {
+             return nullptr;
+         }
+         if (const char * rows = getenv("QZ_TP2_DHEAD"); rows && !strcmp(rows, "0")) ctx->engine.trial.dhead = false;
+-        if (ctx->engine.trial.dhead) setenv("QZ_TP2_DHEAD", "1", 0);   // before the weights load
++        if (ctx->engine.trial.dhead) setenv("QZ_TP2_DHEAD", "1", 0);
++        if (ctx->engine.trial.dhead && nc::exact_one("QZ_TP2_SIEVE")) ctx->engine.trial.sieve = true;   // before the weights load
+         setenv("QZ_LOAD_WIDE", "1", 0);
+         fprintf(stderr, "TP2 trial %s%s\n", names && *names ? names : "standard", depth < 1 && !(names && *names) ? " (off, no drafting)" : "");
+         if (!ctx->engine.init(path, o.max_ctx, depth)) return nullptr;
+diff --git a/quartz/arch/nemochonk/nc_push.cpp b/quartz/arch/nemochonk/nc_push.cpp
+index ceb1eaf..fda50b3 100644
+--- a/quartz/arch/nemochonk/nc_push.cpp
++++ b/quartz/arch/nemochonk/nc_push.cpp
+@@ -2,6 +2,7 @@
+ #if QZ_NC == 2
+ #include "nc_push.h"
+ #include "push2.h"
++#include "host_wait.h"
+ #include <hsa/hsa.h>
+ #include <hsa/hsa_ext_amd.h>
+ #include <atomic>
+@@ -165,6 +166,7 @@ void Link::drain() {
+             else if (e != hipErrorNotReady) fail("card %u stream error %d", c, int(e));
+         }
+         if (Clock::now() >= deadline) fail("host timeout at sequence %u", last);
++        if (!done[0] || !done[1]) host_wait::nap();
+     }
+ }
+ 
+@@ -323,6 +325,7 @@ void Link::probe(float **x, watchdog &timer) {
+ }
+ 
+ void Link::setup(qz_vram_budget &budget, watchdog &timer, size_t box_bytes) {
++    host_wait::pause_us();     // a wrong QZ_PAUSE stops the start, not the first wait
+     if (box_bytes != sizeof(Inbox)) fail("built with two different mailboxes, %zu and %zu bytes", box_bytes, sizeof(Inbox));
+     if (!exact_one("QZ_NC_PUSH") || !host_config()) fail("invalid configuration");
+     enabled = true;
+diff --git a/quartz/arch/nemochonk/nc_top64.h b/quartz/arch/nemochonk/nc_top64.h
+index 9e7251b..9a4b62d 100644
+--- a/quartz/arch/nemochonk/nc_top64.h
++++ b/quartz/arch/nemochonk/nc_top64.h
+@@ -33,8 +33,10 @@ static __global__ void __launch_bounds__(256) k_nc_top64(
+     __syncthreads();
+     const float least = limit;
+     const float * row = logits + (size_t) t * stride;
++    // High values often sit next to each other (special tokens, digits). Four neighbours per group and the next four in
++    // the next group: 256 neighbours give every group 4 of its 16 places instead of filling one group.
+     #pragma unroll 8
+-    for (int i = b * 256 + tid; i < valid; i += 64 * 256) {
++    for (int i = (tid >> 2) * 256 + b * 4 + (tid & 3); i < valid; i += 64 * 256) {
+         const float v = row[i];
+         if (v >= least) {
+             const int at = atomicAdd(&count, 1);
+diff --git a/quartz/arch/nemochonk/nc_tp2_mtp.h b/quartz/arch/nemochonk/nc_tp2_mtp.h
+index 73c8dee..73f64f3 100644
+--- a/quartz/arch/nemochonk/nc_tp2_mtp.h
++++ b/quartz/arch/nemochonk/nc_tp2_mtp.h
+@@ -235,7 +235,8 @@
+                                              hp.n_embd*sizeof(float),hipMemcpyDeviceToDevice,k.st));
+                 NC_CHECK(hipGetLastError());
+             }
+-            link.finish();
++            // No link.finish(): nothing here crosses the cards and the host reads nothing back. The streams keep
++            // the order, a set failure flag stays set, and the next draft or check waits for all of it.
+             timer.arm(60);
+         } catch (...) { push::fail("MTP commit failed"); }
+         // Exclusive limits: main [0,end), shifted [0,end-1). The next
+diff --git a/quartz/arch/nemochonk/qz_names.h b/quartz/arch/nemochonk/qz_names.h
+index 8e9d8e4..c7276d0 100644
+--- a/quartz/arch/nemochonk/qz_names.h
++++ b/quartz/arch/nemochonk/qz_names.h
+@@ -13,7 +13,7 @@ inline constexpr const char *known[]={
+     "QZ_TP2_KURZ","QZ_TP2_LOSS","QZ_TP2_MIXER","QZ_TP2_MTP","QZ_TP2_MTPLOG","QZ_TP2_NACHSCHLAG",
+     "QZ_TP2_NEBENHER","QZ_TP2_PAARUP","QZ_TP2_PAKET","QZ_TP2_PF_PROF","QZ_TP2_POST","QZ_TP2_POST2",
+     "QZ_TP2_PROFILE","QZ_TP2_PRUEF8","QZ_TP2_Q4","QZ_TP2_Q8_READ","QZ_TP2_RAM","QZ_TP2_ROUTER_STATS","QZ_TP2_RUECKGABE",
+-    "QZ_TP2_SAMPLE","QZ_TP2_SCHICHTEN","QZ_TP2_SCORE","QZ_TP2_SDMA","QZ_TP2_SHARED","QZ_TP2_SPLIT",
++    "QZ_TP2_SAMPLE","QZ_TP2_SCHICHTEN","QZ_TP2_SCORE","QZ_TP2_SDMA","QZ_TP2_SHARED","QZ_TP2_SIEVE","QZ_TP2_SPLIT",
+     "QZ_TP2_SPLIT_DENSE","QZ_TP2_STAND","QZ_TP2_STUECK","QZ_TP2_SUMMEN72","QZ_TP2_TILE_STATS","QZ_TP2_TRIAL",
+     "QZ_TP2_TWO_EXPERTS","QZ_TP2_TWO_MIXER","QZ_TP2_TWO_RECEIVE","QZ_TP2_TWO_SHARED","QZ_TP2_VARIANTS",
+     "QZ_TP2_VORQ","QZ_TP2_W8A8","QZ_TP2_ZEILEN","QZ_TP4_ABSTAND","QZ_TP4_ACHT","QZ_TP4_ACTQ8",
+@@ -27,7 +27,7 @@ inline constexpr const char *known[]={
+     "QZ_TP4_POST","QZ_TP4_POST2","QZ_TP4_POST40","QZ_TP4_PRUEF8","QZ_TP4_Q4","QZ_TP4_Q8","QZ_TP4_RELU_SQR_A",
+     "QZ_TP4_RMSSLICE","QZ_TP4_ROUTER16","QZ_TP4_ROUTERK","QZ_TP4_RUECKGABE","QZ_TP4_SDMA","QZ_TP4_STEMPEL",
+ #if QZ_NC != 2
+-    "QZ_TP4_ROUTERDICHT", "QZ_TP4_ROUTERTEIL", "QZ_TP4_KACHEL8", "QZ_TP4_ENTPACKEN", "QZ_TP4_HCEINS", "QZ_TP4_DICHT32", "QZ_TP4_REST16", "QZ_TP4_EINGANG", "QZ_TP4_RAM", "QZ_TP4_VORWEG", "QZ_TP4_MARKE",
++    "QZ_TP4_ROUTERDICHT", "QZ_TP4_ROUTERTEIL", "QZ_TP4_KACHEL8", "QZ_TP4_ENTPACKEN", "QZ_TP4_HCEINS", "QZ_TP4_DICHT32", "QZ_TP4_REST16", "QZ_TP4_EINGANG", "QZ_TP4_RAM", "QZ_TP4_VORWEG", "QZ_TP4_MARKE", "QZ_TP4_SIEVE",
+ #endif
+     "QZ_TP4_STUECK","QZ_TP4_SUMMEN72","QZ_TP4_TEILEN","QZ_TP4_TIEFE","QZ_TP4_UPQ","QZ_TP4_VDEC",
+     "QZ_TP4_VERBUND","QZ_TP4_VORLADEN","QZ_TP4_VORLADEN1","QZ_TP4_VORQ","QZ_TP4_W8A8","QZ_TP4_WACHE",
+diff --git a/quartz/arch/nemochonk/tp4_decode_test.h b/quartz/arch/nemochonk/tp4_decode_test.h
+index e874bbc..962ffdb 100644
+--- a/quartz/arch/nemochonk/tp4_decode_test.h
++++ b/quartz/arch/nemochonk/tp4_decode_test.h
+@@ -160,6 +160,8 @@ inline void Model::test_decode() {
+             }
+             p.finite(expected,"DHEAD");
+             int j=int(std::max_element(expected.begin(),expected.end())-expected.begin());
++            const bool sieve=opt.sieve;
++            opt.sieve=false;
+             for (int i=0;i<2;i++) {
+                 HIP4(hipMemsetAsync(a.w->logits,0xff,a.range.rows*4,a.stream));
+                 a.draft_head();
+@@ -167,6 +169,24 @@ inline void Model::test_decode() {
+                 auto win=p.get(a.winner,1)[0];
+                 REQUIRE(win.id==vocabulary[a.range.begin+j] && win.value==expected[j]);
+             }
++            opt.sieve=sieve;
++            // Random input: most rows are left out, those that are computed have the exact value.
++            if (sieve) for (int i=0;i<2;i++) {
++                HIP4(hipMemsetAsync(a.w->logits,0xff,a.range.rows*4,a.stream));
++                a.draft_head();
++                auto got=p.get(a.w->logits,a.range.count);
++                int exact=0;
++                for (int k=0;k<a.range.count;k++) if (got[k]!=-1e30f) {
++                    ++exact;
++                    REQUIRE(std::abs(got[k]-expected[k])<=1e-4f*(1+std::abs(expected[k])));
++                }
++                const int n=a.range.count, last=n%64;
++                REQUIRE(exact==n/64*2+std::min(last,2));
++                auto win=p.get(a.winner,1)[0];
++                const int best=int(std::max_element(got.begin(),got.end())-got.begin());
++                REQUIRE(win.id==vocabulary[a.range.begin+best] && win.value==got[best]);
++                if (i) fprintf(stderr,"OK SIEVE rank %d %d of %d rows exact, same winner as all rows: %s\n",c,exact,n,best==j?"yes":"no");
++            }
+         });
+         fprintf(stderr,"OK DHEAD ranks=4 subset same bits\n");
+     }
+diff --git a/quartz/arch/nemochonk/tp4_gemm_test.h b/quartz/arch/nemochonk/tp4_gemm_test.h
+index c3771ba..3b8d8e6 100644
+--- a/quartz/arch/nemochonk/tp4_gemm_test.h
++++ b/quartz/arch/nemochonk/tp4_gemm_test.h
+@@ -57,5 +57,25 @@ inline void Rank::test_tiles(Link &link,int c,const char *name,Matrix a,bool rel
+         run(true);
+         p.same(dst,got,"RELU_SQR_A");
+     }
++    if (a.q && opt.whole) test_whole(p,name,a);
++}
++// GEMM=2 starts all tiles in one launch: the same bits as a few tiles at a time, with five to sixteen tiles
++// (another number for each matrix) and a last tile of 1, 64, 65 or 128 rows.
++inline void Rank::test_whole(Probe &p,const char *name,Matrix a) {
++    const int most=std::min({opt.rows/PF_MT,opt.rows*D/a.k/PF_MT,16}), least=std::min(most,5), kinds=most-least+1;
++    const int tiles=least+whole_tests%kinds, last=std::array{1,64,65,128}[whole_tests/kinds%4];
++    const int m=(tiles-1)*PF_MT+last;
++    p.put(w->streams,p.input(m*a.k,0));
++    std::vector<float> ref;
++    for (bool whole:{false,true}) {
++        HIP4(hipMemsetAsync(w->tmp,0xff,padded(m)*a.n*sizeof(float),stream));
++        opt.whole=whole;
++        gemm_q8(w->streams,a,w->tmp,m);
++        opt.whole=true;
++        if (whole) p.same(w->tmp,ref,name);
++        else p.finite(ref=p.get(w->tmp,m*a.n),name);
++    }
++    ++whole_tests;
++    whole_seen|=1u<<tiles;
+ }
+ }
+diff --git a/quartz/arch/nemochonk/tp4_io.h b/quartz/arch/nemochonk/tp4_io.h
+index 3921797..b81be1e 100644
+--- a/quartz/arch/nemochonk/tp4_io.h
++++ b/quartz/arch/nemochonk/tp4_io.h
+@@ -104,6 +104,7 @@ struct Link {
+                 if (rc==hipSuccess) break;
+                 if (rc!=hipErrorNotReady) fail("Stream",__LINE__,int(rc));
+                 if (Clock::now()>=end) fail("Stream-Timeout");
++                host_wait::nap();
+             }
+         }
+     }
+diff --git a/quartz/arch/nemochonk/tp4_model.h b/quartz/arch/nemochonk/tp4_model.h
+index a8cb827..ea74091 100644
+--- a/quartz/arch/nemochonk/tp4_model.h
++++ b/quartz/arch/nemochonk/tp4_model.h
+@@ -60,6 +60,7 @@ struct Layer {
+ #include "tp4_decode.h"
+ #include "breit8.h"
+ #include "tp4_dhead.h"
++#include "head_sieve.h"
+ #include "tp4_overlap.h"
+ #include "tp4_select_up.h"
+ #include "tp4_summen72.h"
+@@ -111,6 +112,7 @@ struct Rank {
+     Matrix head{};
+     HeadRange range;
+     int32_t *draft_ids{};
++    struct { void *space; uint4 *bits; float *factor; nc::sieve::Input *input; } rough{};
+     Stamp *stamps{};
+     unsigned *mark{};
+     void draft_head() {
+@@ -129,7 +131,12 @@ struct Rank {
+         }
+         REQUIRE(draft_ids && n<=range.rows);
+         if (head.q) quant(w->cur,D,1);
+-        if (opt.balanced) TP4_RUN(draft_projection<<<(n+3)/4,256,0,stream>>>(head,nullptr,*buf,w->cur,w->logits,n,0));
++        if (opt.sieve) {
++            TP4_NAMED("k_nc_sieve_input",nc::sieve::k_nc_sieve_input<<<1,256,0,stream>>>(w->cur,rough.input));
++            HIP4(hipGetLastError());
++            TP4_NAMED("k_nc_sieve",nc::sieve::k_nc_sieve<4><<<(nc::sieve::blocks(n)+3)/4,256,0,stream>>>(rough.bits,rough.factor,rough.input,
++                buf->a,buf->s,head.q,head.s,n,w->logits));
++        } else if (opt.balanced) TP4_RUN(draft_projection<<<(n+3)/4,256,0,stream>>>(head,nullptr,*buf,w->cur,w->logits,n,0));
+         else TP4_RUN(draft_projection<<<(n+3)/4,256,0,stream>>>(head,draft_ids,*buf,w->cur,w->logits,n,range.base));
+         HIP4(hipGetLastError());
+         if (!opt.arg) return;
+@@ -142,6 +149,20 @@ struct Rank {
+         HIP4(hipGetLastError());
+     }
+     uint16_t *routers{};
++    void open_sieve() {
++        const int n=range.count;
++        if (!n) return;
++        REQUIRE(head.q && head.k==nc::sieve::K);
++        const size_t words=size_t(nc::sieve::blocks(n))*(nc::sieve::Words/4)*64*sizeof(uint4), sizes=(size_t(n)*sizeof(float)+255)/256*256;
++        const size_t bytes=words+sizes+sizeof(nc::sieve::Input);
++        HIP4(qz_reserve_device(&rough.space,bytes));
++        HIP4(hipMemsetAsync(rough.space,0,bytes,stream));
++        rough.bits=static_cast<uint4*>(rough.space);
++        rough.factor=reinterpret_cast<float*>(static_cast<char*>(rough.space)+words);
++        rough.input=reinterpret_cast<nc::sieve::Input*>(static_cast<char*>(rough.space)+words+sizes);
++        nc::sieve::k_nc_sieve_build<<<(n+3)/4,256,0,stream>>>(head.q,head.s,n,rough.bits,rough.factor);
++        HIP4(hipGetLastError());
++    }
+     void pack_routers(int c) {
+         std::vector<uint32_t> raw(D*E);
+         std::vector<uint16_t> codes(D*E);
+@@ -463,6 +484,9 @@ struct Rank {
+     void pack(Link &link,int c,bool test);
+     void test_tiles(Link &link,int c,const char *name,Matrix a,bool relu=false,bool add=false);
+     void test_projection(Link &link,int c,const char *name,Matrix a);
++    void test_whole(struct Probe &p,const char *name,Matrix a);
++    int whole_tests=0;
++    unsigned whole_seen=0;      // bit n: a launch with n tiles was compared
+     void test_attention(Link &link,int c,const hparams &hp,int cap);
+     void test_local(Link &link,int c,const hparams &hp);
+     void quant(const float *x,int k,int m) {
+@@ -1710,6 +1734,7 @@ struct Model {
+             if (opt.dicht32) a.open_dense(c);
+ #endif
+             if ((opt.routerk || opt.router_write) && !late) a.pack_routers(c);
++            if (opt.sieve && !late) a.open_sieve();
+             if (test) a.test_local(link,c,hp);
+             if (test && (opt.bn32 || opt.tail8 || opt.hc_step || opt.vorq || (opt.w8 && opt.packed_gdp))) a.test_prefill(link,c,hp);
+             if (test && opt.split_mqa) a.test_attention(link,c,hp,cap);
+@@ -1718,6 +1743,7 @@ struct Model {
+             link.on(c);
+             allocate_work(r[c]);
+             if (opt.routerk || opt.router_write) r[c].pack_routers(c);
++            if (opt.sieve) r[c].open_sieve();
+         }
+         link.check();
+         link.start_workers(*group);
+@@ -1755,6 +1781,7 @@ struct Model {
+             if (a.selection) HIP4(hipFree(a.selection));
+             if (a.packet) HIP4(hipFree(a.packet));
+             if (a.draft_ids) HIP4(hipFree(a.draft_ids));
++            if (a.rough.space) HIP4(hipFree(a.rough.space));
+             if (a.wy_space) HIP4(hipFree(a.wy_space));
+             if (a.expand_space) HIP4(hipFree(a.expand_space));
+ #if QZ_TP4_ROCBLAS
+diff --git a/quartz/arch/nemochonk/tp4_options.h b/quartz/arch/nemochonk/tp4_options.h
+index d7e95a4..20dddc0 100644
+--- a/quartz/arch/nemochonk/tp4_options.h
++++ b/quartz/arch/nemochonk/tp4_options.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "pruef8.h"
++#include "host_wait.h"
+ #include "tp4_batch.h"
+ #include "pf_options.h"
+ #include "tp4_head.h"
+@@ -8,6 +9,9 @@
+ #include <array>
+ #include <numeric>
+ 
++#ifndef QZ_PF_SKALAR
++#define QZ_PF_SKALAR 0
++#endif
+ #include "tp4_watch.h"
+ #include "tp4_zeuge.h"
+ #include "core/env.h"
+@@ -60,7 +64,7 @@ struct Options {
+     size_t route_bytes() const { return routerteil ? size_t(rows)*2*Used*sizeof(unsigned) : 0; }
+     bool beide=false,routerk=false,wy=false,halb=false,acht=false;
+     int boxes() const { return 2+int(direct)+int(collect()); }
+-    bool auswahl=false,nebenher=false,kopf4=false,dhead=false;
++    bool auswahl=false,nebenher=false,kopf4=false,dhead=false,sieve=false;
+     int draft_rows=0,logit_count=V;
+     bool preload=false;
+     bool profile=false,kerne=false;
+@@ -145,6 +149,8 @@ struct Options {
+         wide=flag("QZ_TP4_BREIT");
+         if (wide) fprintf(stderr,"QZ_TP4_BREIT=1 (%zu bytes/rank)\n",counts_size());
+         if (pair) fprintf(stderr,"QZ_TP4_PAAR=1 (MTP check pairs only)\n");
++        host_wait::pause_us();     // a wrong QZ_PAUSE stops the start, not the first wait
++        host_wait::threads_too();
+         threads=flag("QZ_TP4_FADEN");
+         if (threads) fprintf(stderr,"QZ_TP4_FADEN=1\n");
+         chain=flag("QZ_TP4_KETTE");
+@@ -216,6 +222,9 @@ struct Options {
+         balanced=flag("QZ_TP4_DHEAD4");
+         if (balanced && !(kopf4 && dhead)) fail("DHEAD4 needs KOPF4 and DHEAD");
+         if (dhead && !mtp) fail("DHEAD needs QZ_TP4_MTP=1");
++        sieve=flag("QZ_TP4_SIEVE");
++        if (sieve && !(balanced && q8)) fail("SIEVE needs DHEAD4 and Q8");
++        if (sieve) fprintf(stderr,"QZ_TP4_SIEVE=1 (draft head: rough score first, two exact rows of 64)\n");
+         preload=flag("QZ_TP4_VORLADEN");
+         if (preload && !(q8 && fast)) fail("VORLADEN needs QZ_TP4_Q8=1 and QZ_TP4_FP4FAST=1");
+         if (preload) fprintf(stderr,"QZ_TP4_VORLADEN=1 (experts and PAAR-Q8)\n");
+@@ -337,7 +346,7 @@ struct Options {
+         if (packed_gdp) fprintf(stderr,"QZ_TP4_PACKED=1 (GDP from 128 rows with six Q8 matrices)\n");
+         if (relu && !gemm) fail("RELU_SQR_A needs QZ_TP4_GEMM=1");
+         if (gemm || f16) {
+-            if (test) rows=std::max(rows,gemm && mtp ? 512 : 128);
++            if (test) rows=std::max(rows,whole ? 768 : gemm && mtp ? 512 : 128);
+             fprintf(stderr,"GEMM=%d RELU_SQR_A=%d F16=%d (QBatch gemeinsam%s)\n",gemm+whole,relu,f16,whole?", all tiles in one launch":"");
+         }
+         last=flag("QZ_TP4_LETZTE");
+@@ -405,9 +414,9 @@ struct Options {
+                 QZ_TP4_POSTBF,QZ_TP4_RELAIS,QZ_TP4_WAHL);
+ #endif
+         fprintf(stderr,"TP4 BREIT8=%u INDEX4=%d WYSCAN=%d WOQ8=%d MOE5=%u ZEUGE=%d "
+-                "QZ_LOAD_THREADS=1 QZ_LOAD_WIDE=%d QZ_LOAD_TIMING=%d QZ_TP4_VORWEG=%d QZ_TP4_MARKE=%d"
++                "QZ_LOAD_THREADS=1 QZ_LOAD_WIDE=%d QZ_LOAD_TIMING=%d QZ_TP4_VORWEG=%d QZ_TP4_MARKE=%d QZ_PF_SKALAR=%d"
+ #include "tp4_build_status.h"
+-                "\n",wide_mask,index4,wyscan,woq8,moe5,zeuge,qz_env_on("QZ_LOAD_WIDE"),qz_env_on("QZ_LOAD_TIMING"),QZ_TP4_VORWEG,QZ_TP4_MARKE);
++                "\n",wide_mask,index4,wyscan,woq8,moe5,zeuge,qz_env_on("QZ_LOAD_WIDE"),qz_env_on("QZ_LOAD_TIMING"),QZ_TP4_VORWEG,QZ_TP4_MARKE,QZ_PF_SKALAR);
+         fprintf(stderr,"QZ_TP4_ ZEIT=%d Q8=%d BF16=%d VDEC=%d ACTQ8=%d HCQ8=%d "
+                 "FP4FAST=%d RMSSLICE=%d GSELECT=%d ARGMAX64=%d STUECK=%d GRUPPEN=%d PFMAT=%d MTP=%d\n",
+                 time,q8,bf16,vdec,act,hc,fast,slice,select,arg,rows,grouped,pfmat,mtp);
+diff --git a/quartz/arch/nemochonk/tp4_ping.h b/quartz/arch/nemochonk/tp4_ping.h
+index 25c0abf..308b673 100644
+--- a/quartz/arch/nemochonk/tp4_ping.h
++++ b/quartz/arch/nemochonk/tp4_ping.h
+@@ -18,6 +18,8 @@ public:
+     static constexpr int generations(bool last,bool share) {
+         return 2*(sums-3*int(last)+(share?moe-int(last):0));
+     }
++    // Rows of the first half.
++    static int first(int m) { return std::min((m-128)/128,(m+128)/256)*128; }
+     void open(hipStream_t local) {
+         HIP4(hipGetDevice(&device));
+         compute=local;
+@@ -52,7 +54,7 @@ public:
+         tx.rank=cards;
+         // First half ends on a GEMM (and WY) boundary, so padded stores
+         // cannot touch live rows. Both sections fit in a single inbox.
+-        const int cut=std::min((m-128)/128,(m+128)/256)*128;
++        const int cut=first(m);
+         REQUIRE(cut>=128 && cut<=2048 && m-cut>=128 && m-cut<=2048);
+         const Batch base=a.work;
+         int next=0,pending[2]={-1,-1};
+diff --git a/quartz/arch/nemochonk/tp4_prefill_test.h b/quartz/arch/nemochonk/tp4_prefill_test.h
+index a9edf04..cdf0cf4 100644
+--- a/quartz/arch/nemochonk/tp4_prefill_test.h
++++ b/quartz/arch/nemochonk/tp4_prefill_test.h
+@@ -192,10 +192,14 @@ inline void Rank::test_prefill(Link &link,int c,const hparams &hp) {
+ 
+ // Exercise the full ordering twice, including an odd second half and a
+ // transition to a single inbox. Reset recurrent state, overwrite causal KV.
+-inline void test_ping(Model &model) {
++// DICHT32 rounds by row count: rocBLAS picks its kernel by it, and the router uses it
++// only from dense_rows on. So its reference reads the two halves one after the other,
++// with the row counts of the overlapping halves. Then every bit has to agree again.
++inline void test_ping(Model &model,bool dense=false) {
+     bool last=opt.last;
+     opt.last=false;
+-    const bool ping=opt.ping;
++    const bool ping=opt.ping,dicht32=opt.dicht32;
++    opt.dicht32=dense;
+     // Without prompt_piece, 1664+512 crosses T in the second half,
+     // 1920+512 in the first. Keep inputs aligned for WY and tiled GEMM.
+     for (auto lengths:{std::vector<int>{257,128,257},
+@@ -214,20 +218,31 @@ inline void test_ping(Model &model) {
+                 int start=model.pos;
+                 // Exercise the recursive call as well. Only its final piece
+                 // remains in scratch. The reference saves each piece.
++                int second=0;
+                 for (int left=length;left;) {
+-                    int n=enabled?left:prompt_piece(model.pos,left,opt.rows);
++                    int n=enabled?left:second?second:prompt_piece(model.pos,left,opt.rows);
++                    if (!enabled) {
++                        opt.ping=true;
++                        const int cut=dense && !second && opt.pipeline(model.pos,n,-1,false,false)?Ping::first(n):0;
++                        opt.ping=false;
++                        second=cut?n-cut:0;
++                        if (cut) n=cut;
++                    }
+                     int first=prompt_piece(model.pos,n,opt.rows);
+                     int live=first==n?n:n-first;
+                     model.chunk(ids.data()+model.pos,n,false);
+                     model.each([&](Rank &a,int c){
+                         Probe p{model.link,c};
++                        char name[80];
++                        snprintf(name,sizeof(name),"PINGPONG HC up to %d, last %d%s",int(model.pos),live,enabled?" of one call":"");
+                         if (!enabled && !c) {
+                             auto x=p.get(a.w->streams,live*3*D);
+-                            p.finite(x,"PINGPONG HC");
++                            p.finite(x,name);
+                             streams.insert(streams.end(),x.begin(),x.end());
+                         } else {
+                             auto it=streams.begin()+(model.pos-live)*3*D;
+-                            p.same(a.w->streams,std::vector<float>(it,it+live*3*D),"PINGPONG HC");
++                            const std::vector<float> ref(it,it+live*3*D);
++                            p.same(a.w->streams,ref,name);
+                         }
+                     });
+                     left-=n;
+@@ -244,7 +259,9 @@ inline void test_ping(Model &model) {
+     model.pos=0;
+     opt.ping=ping;
+     opt.last=last;
+-    fprintf(stderr,"OK PINGPONG 257 128 257 and beyond 2048 from 1664/1920\n");
++    opt.dicht32=dicht32;
++    fprintf(stderr,"OK PINGPONG 257 128 257 and beyond 2048 from 1664/1920%s\n",dense?" with DICHT32, against its halves in sequence":"");
++    if (!dense && dicht32) test_ping(model,true);
+ }
+ 
+ inline void test_last(Model &model) {
+diff --git a/quartz/arch/nemochonk/tp4_test.h b/quartz/arch/nemochonk/tp4_test.h
+index b674ea8..388aacf 100644
+--- a/quartz/arch/nemochonk/tp4_test.h
++++ b/quartz/arch/nemochonk/tp4_test.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <random>
++#include <type_traits>
+ namespace nano4 {
+ // Synchronous copies only to/from the host, after draining the producing
+ // nonblocking stream. Link::drain leaves the last device selected.
+@@ -26,10 +27,19 @@ struct Probe {
+     }
+     template<class T> void same(const T *p,const std::vector<T> &ref,const char *name) {
+         auto actual=get(p,ref.size());
+-        if (memcmp(actual.data(),ref.data(),ref.size()*sizeof(T))) fail(name);
++        if (!memcmp(actual.data(),ref.data(),ref.size()*sizeof(T))) return;
++        size_t count=0,first=0;
++        for (size_t j=ref.size();j--;) if (memcmp(&actual[j],&ref[j],sizeof(T))) { count++; first=j; }
++        fprintf(stderr,"%s: rank %d, %zu of %zu values differ, first at %zu",name,c,count,ref.size(),first);
++        if constexpr (std::is_same_v<T,float>) fprintf(stderr," (%.9g instead of %.9g)",actual[first],ref[first]);
++        fputc('\n',stderr);
++        fail(name);
+     }
+     static void finite(const std::vector<float> &v,const char *name) {
+-        for (auto x:v) if (!std::isfinite(x)) fail(name);
++        for (size_t j=0;j<v.size();j++) if (!std::isfinite(v[j])) {
++            fprintf(stderr,"%s: value %zu of %zu is %g\n",name,j,v.size(),v[j]);
++            fail(name);
++        }
+     }
+     static float half(const __half &h) {
+         _Float16 x;
+@@ -180,6 +190,11 @@ inline void Rank::test_projection(Link &link,int c,const char *name,Matrix a) {
+ 
+ inline void Rank::test_local(Link &link,int c,const hparams &hp) {
+     Probe p{link,c};
++    if (opt.gemm && opt.whole) {
++        const int most=std::min(opt.rows/PF_MT,16);
++        for (int n=5;n<=most;n++) REQUIRE(whole_seen>>n&1);
++        fprintf(stderr,"OK GEMM=2 rank %d %d matrices, 5 to %d tiles in one launch, same bits\n",c,whole_tests,most);
++    }
+     if (opt.packed_gdp) {
+         testing="PACKED";
+         int m=opt.rows==128?128:129,count=0;
+diff --git a/quartz/arch/nemochonk/tp4_workers.h b/quartz/arch/nemochonk/tp4_workers.h
+index 5618696..e86666b 100644
+--- a/quartz/arch/nemochonk/tp4_workers.h
++++ b/quartz/arch/nemochonk/tp4_workers.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "host_wait.h"
+ #include <atomic>
+ #include <chrono>
+ #include <thread>
+@@ -31,7 +32,7 @@ class Workers {
+                 if (state==Idle) {
+                     if (Timer::now()>=deadline) fail("FADEN idle timeout");
+                     if (++spins>4096) std::this_thread::sleep_for(std::chrono::microseconds(20));
+-                    else std::this_thread::yield();
++                    else if (!host_wait::nap_threads()) std::this_thread::yield();
+                     continue;
+                 }
+                 if (state!=Work) fail("FADEN hand-over");
+@@ -57,7 +58,7 @@ class Workers {
+             }
+             if (Timer::now()>=deadline) fail("FADEN hand-over timeout");
+             if (complete) return;
+-            std::this_thread::yield();
++            if (!host_wait::nap_threads()) std::this_thread::yield();
+         }
+     }
+ public:
+diff --git a/quartz/server/quartz_server.py b/quartz/server/quartz_server.py
+index fa8079c..cb247f0 100644
+--- a/quartz/server/quartz_server.py
++++ b/quartz/server/quartz_server.py
+@@ -4,6 +4,7 @@ Run: python3 quartz/server/quartz_server.py --model <target.gguf> [--drafter <dr
+ import argparse
+ import base64
+ import codecs
++import collections
+ import ctypes
+ import hashlib
+ import hmac
+@@ -44,7 +45,7 @@ def env_int(name, default):
+         sys.exit("%s=%s: not a number" % (name, v))
+ 
+ 
+-# The access key. QZ_API_KEY_FILE names a file holding one key, the shape a key on a shared
++# The access keys. QZ_API_KEY_FILE names a file holding one key a line, the shape a key on a shared
+ # machine should take: the file can go to 600, while an environment is readable through
+ # /proc by whoever can read the process. QZ_API_KEY is the key itself, for a test. Neither
+ # set: the server answers unauthenticated, as it always did, and says so as it starts.
+@@ -52,14 +53,15 @@ def api_key():
+     path = env_str("QZ_API_KEY_FILE")
+     if path:
+         try:
+-            with open(path) as f:
+-                key = f.readline().strip()
++            with open(path) as f:             # one key per line, each of them opens the server
++                key = tuple(k for k in (line.strip() for line in f) if k)
+         except OSError as e:
+             sys.exit("QZ_API_KEY_FILE=%s: %s" % (path, e))
+         if not key:
+             sys.exit("QZ_API_KEY_FILE=%s: the file holds no key" % path)
+         return key
+-    return env_str("QZ_API_KEY")
++    key = env_str("QZ_API_KEY")
++    return (key,) if key else None
+ 
+ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ 
+@@ -842,6 +844,13 @@ class Engine:
+ # request overrides both with reasoning_budget_tokens or thinking_budget_tokens, and
+ # reasoning_budget_message sets the words put before the end tag (llama-server's names).
+ THINK_BUDGET = env_int("QZ_THINK_BUDGET", -1)
++
++# QZ_MAX_TOKENS=<n>: how long a chat answer may get, thinking included, when the request names no
++# max_tokens. A model that thinks for a while hits 4096 in the middle of its thoughts, and a client
++# that sends no limit then gets an answer cut off with nothing in it.
++MAX_TOKENS = env_int("QZ_MAX_TOKENS", 4096)
++if MAX_TOKENS < 1:
++    sys.exit("QZ_MAX_TOKENS=%d: must be 1 or more" % MAX_TOKENS)
+ IMAGE_THINK_BUDGET = env_int("QZ_IMAGE_THINK_BUDGET", THINK_BUDGET)
+ THINK_MESSAGE = env_str("QZ_THINK_MESSAGE") or "\n\nThat is enough thinking. I write the final answer now, from what I have found."
+ # QZ_TRACE=<dir>: one JSON file per request, with flags for answers that look cut
+@@ -863,6 +872,7 @@ DRM_ROOT = "/sys/class/drm"
+ PROC_ROOT = "/proc"
+ 
+ STATS = {"mu": threading.Lock(), "in_flight": 0, "last": None,
++         "recent": collections.deque(maxlen=32),     # the last finished requests, numbers only: a monitor that polls misses none
+          "totals": {"requests": 0, "prompt_tokens": 0, "gen_tokens": 0, "prefill_s": 0.0,
+                     "decode_s": 0.0, "cache_hit_tokens": 0, "aborted": 0, "errors": 0}}
+ 
+@@ -1213,6 +1223,7 @@ def stats_json():
+             live["running"] = running
+     with STATS["mu"]:
+         in_flight, last, totals = STATS["in_flight"], STATS["last"], dict(STATS["totals"])
++        recent = list(STATS["recent"])
+     if last:
+         if last.get("prompt_ms"):
+             live["prefill_tps"] = round(1000.0 * last["prompt_n"] / last["prompt_ms"], 1)
+@@ -1223,7 +1234,7 @@ def stats_json():
+             "trace_dir": TRACE, "trace_files": trace_files(),
+             "in_flight": in_flight, "queued": queued,
+             "live": live, "ctx": ctx_numbers(ceiling, kv),
+-            "last": last, "totals": totals,
++            "last": last, "recent": recent, "totals": totals,
+             "gpu": gpu_cards(), "host": host_numbers(), "cpu": cpu_numbers(),
+             "uptime_s": uptime_s(), "pid": os.getpid(),
+             "lib": os.path.basename(Handler.args.lib) if getattr(Handler, "args", None) else None,
+@@ -1643,7 +1654,7 @@ class Handler(BaseHTTPRequestHandler):
+     eng = None
+     args = None
+     model_id = "quartz"
+-    key = None                               # the access key (api_key()); None: no token asked for
++    key = None                               # the access keys (api_key()), a tuple; None: no token asked for
+     sent_head = False                      # a response head is out: no second one
+     # the previous prompt per session, for the `common` trace metric: bounded, the oldest
+     # session drops first
+@@ -1743,7 +1754,8 @@ class Handler(BaseHTTPRequestHandler):
+             got = basic_password(rest.strip())
+         else:
+             got = self.headers.get("X-API-Key") or ""
+-        return hmac.compare_digest(got.strip(), Handler.key)
++        got = got.strip().encode("utf-8", "replace")
++        return any([hmac.compare_digest(got, k.encode("utf-8", "replace")) for k in Handler.key])     # a list: always compare all of them
+ 
+     def _unauthorized(self, body_unread):
+         self._err(401, "a key is required: `Authorization: Bearer <key>`, `X-API-Key`, "
+@@ -2077,7 +2089,7 @@ class Handler(BaseHTTPRequestHandler):
+         if max_new is None:
+             max_new = req_int(req, "max_tokens")
+         if max_new is None:
+-            max_new = 4096 if chat else 16
++            max_new = MAX_TOKENS if chat else 16
+         room = self.eng.max_ctx - len(prompt)
+         if room < 1:
+             return self._err(400, "prompt of %d tokens exceeds the engine context %d" % (len(prompt), self.eng.max_ctx))
+@@ -2191,6 +2203,8 @@ class Handler(BaseHTTPRequestHandler):
+             if finish == "error":
+                 total["errors"] += 1
+             STATS["last"] = dict(t, rid=rid, stop=why, when=int(time.time()))
++            STATS["recent"].append({k: t[k] for k in ("cache_n", "prompt_n", "prompt_ms", "predicted_n", "predicted_ms")}
++                                   | {"rid": rid, "stop": why, "end": round(time.time(), 2)})
+ 
+     @staticmethod
+     def _usage(prompt, st):
+diff --git a/tests/nemochonk-tp2.cpp b/tests/nemochonk-tp2.cpp
+index c2b6065..ff14288 100644
+--- a/tests/nemochonk-tp2.cpp
++++ b/tests/nemochonk-tp2.cpp
+@@ -506,6 +506,7 @@ int run(int argc, char **argv) {
+             commit_ms += ms(commit,Clock::now());
+         }
+         done = Clock::now();
++        if (sampling) fprintf(stderr, "top64 %s round %d: %ld steps took the former kernel so far\n", variant.name.c_str(), round, model.top64_full);
+         if (!round) { if (model.router_probe) model.router_probe_reset(); continue; }
+         router_stats(argv[2+k]);
+         if (reference[k].empty()) reference[k] = generated;

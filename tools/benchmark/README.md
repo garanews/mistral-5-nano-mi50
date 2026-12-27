@@ -39,7 +39,7 @@ GPQA Diamond as we ran it, about two hours per seed:
 for seed in 201 202 203 204; do tools/benchmark/ask.py ~/benchmark gpqa-$seed.jsonl --seed $seed --tests gpqa --effort high --thinking 61440 --limit 65536; done
 ```
 
-Our server keeps a quarter of `--limit` for the part after the thinking, so with these numbers the thinking ended at 49,152 tokens at the latest, not at 61,440. For the full 61,440 use `--limit 81920`.
+Our server lets the thinking use at most three quarters of `--limit`, so with these numbers the thinking ended at 49,152 tokens at the latest, not at 61,440. For the full 61,440 use `--limit 81920`.
 
 If it stops in between, start it again with the same file and it continues. `--first 5` tries only five tasks of each test. **Watch the temperatures,** as in [the guide](../../docs/GUIDE.md): this is hours of full load.
 

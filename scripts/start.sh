@@ -29,8 +29,14 @@ engine_settings
 export QZ_START_RETRIES=0 QZ_RUN_RESTARTS=0
 # QZ_TP2_STAND: the accepted set of kernels, BF16 packets between the cards, one token guessed ahead.
 export QZ_TP2_STAND=1111111111110111 QZ_TP2_TRIAL=$kernels QZ_TP2_EXTRA_ROWS=16384
+# Conversations the cards no longer hold stay in system RAM, up to this many GiB: by default a quarter of what is free now, at most 10.
+memory=${CHAT_MEMORY:-$(awk '/^MemAvailable:/{g=int($2/1048576/4); print (g>10 ? 10 : g)}' /proc/meminfo)}
+if [[ ! $memory =~ ^(0|[1-9][0-9]*)$ ]]; then echo "CHAT_MEMORY must be a whole number of GiB, 0 for one request after the other." >&2; exit 2; fi
+if ((memory)); then export QZ_PARK_GB=$memory QZ_TP2_PAIR=1; echo "Two chats at a time, $memory GiB for waiting ones" >&2; else echo "One request after the other" >&2; fi
 # Thinking stops after this many tokens and the answer begins. A request can set its own limit with reasoning_budget_tokens.
 export QZ_THINK_BUDGET=$limit
+# How long an answer may get, thinking included, when a request does not say it (max_tokens).
+export QZ_MAX_TOKENS=${ANSWER_LIMIT:-16384}
 
 pictures=(); projector=$MODELS/mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf
 if [[ -f $build/libnano-image.so && -f $projector ]]; then

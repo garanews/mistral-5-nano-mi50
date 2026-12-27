@@ -1,11 +1,14 @@
 # Shared by start.sh, tools/measure.sh and tools/link-check.sh. Source it, do not run it.
 
-# Only a complete, unchanged build may start, and it has to contain what the caller needs.
+# Only a complete, unchanged build may start, with the ROCm libraries it was built with, and it has to contain what the caller needs.
 check_build() {     # folder, needed files...
     local file
-    (cd "$1" && sha256sum -c --quiet BUILD.sha256) || { echo "No complete build in $1. Run scripts/build.sh first." >&2; exit 2; }
+    (cd "$1" && sha256sum -c --quiet BUILD.sha256) || { echo "No complete build in $1, or it or ROCm has changed since. Run scripts/build.sh." >&2; exit 2; }
     for file in "${@:2}"; do
-        [[ -f $1/$file ]] && awk -v f="$file" '$2 == f {found = 1} END {exit !found}' "$1/BUILD.sha256" || { echo "$1/$file is missing or was not checked. Was this build made with CARDS=4? Run scripts/build.sh without it." >&2; exit 2; }
+        [[ -f $1/$file ]] && awk -v f="$file" '$2 == f {found = 1} END {exit !found}' "$1/BUILD.sha256" || { echo "$1/$file is missing or was not checked. Run scripts/build.sh without CARDS to build everything." >&2; exit 2; }
+    done
+    for file in amdhip64 hsa-runtime64 rocblas; do      # builds from before 27 December do not say which ROCm they belong to
+        grep -q "/lib$file\.so$" "$1/BUILD.sha256" || { echo "The build in $1 does not say which ROCm libraries it was made with. Run scripts/build.sh again." >&2; exit 2; }
     done
 }
 
@@ -37,7 +40,7 @@ pick_cards() {
             for cap in "$d"/hwmon/hwmon*/power1_cap; do if [[ -r $cap ]]; then watt=$(< "$cap"); fi; done
             if [[ ! $watt =~ ^[1-9][0-9]*$ ]]; then echo "$id: cannot read the power limit (power1_cap). Without it nothing starts." >&2; return 2; fi
             if ((watt > limit * 1000000)); then
-                echo "$id: power limit is $(((watt + 999999) / 1000000)) W, more than $limit W. Lower it, or set POWER_LIMIT if you mean it." >&2; return 2
+                echo "$id: power limit is $(((watt + 999999) / 1000000)) W, more than $limit W. Lower it on the host (docs/GUIDE.md, step 5). POWER_LIMIT only changes this check, not the card." >&2; return 2
             fi
             if ((free >= need4)); then four+=("$id"); fi
             if ((free >= need2)); then two+=("$id"); fi
@@ -74,7 +77,7 @@ pick_cards() {
 clean_settings() {
     local name
     for name in $(compgen -e); do case $name in QZ_API_KEY_FILE) ;;
-        QZ_*|HSA_*|HIP_*|ROC_*|GPU_*|AMD_*|ROCBLAS_*|DEBUG_*|GGML_*|CUDA_VISIBLE_DEVICES) unset "$name" ;; esac; done
+        QZ_*|HSA_*|HIP_*|ROC_*|GPU_*|AMD_*|ROCBLAS_*|DEBUG_*|GGML_*|CUDA_VISIBLE_DEVICES|LD_LIBRARY_PATH|LD_PRELOAD) unset "$name" ;; esac; done
 }
 
 # The settings both programs need.
@@ -96,6 +99,10 @@ engine_settings() {
     export QZ_TP2_NEBENHER=1 QZ_TP2_POST=1 QZ_TP2_KURZ=1 QZ_TP2_KETTE=23
     # Writing with one token guessed ahead: a smaller vocabulary for the guess, each of the two rows in its own groups.
     export QZ_TP2_DHEAD=1 QZ_TP2_POST2=1 QZ_TP2_ZEILEN=1 QZ_TP2_PRUEF8=1 QZ_LOAD_WIDE=1
+    # The guess itself: one bit per weight finds the best rows, only those are computed in full.
+    export QZ_TP2_SIEVE=1
+    # A processor core that waits for a card sleeps 5 microseconds between two looks (18 W less at the wall here, at most 0.25 % slower).
+    export QZ_PAUSE=5
     # Reading: 4,096 rows in two halves, one computes while the copy engine of the source card sends the other.
     export QZ_TP2_HAELFTEN=1 QZ_TP2_STUECK=4096 QZ_TP2_SDMA=1 QZ_TP2_PAKET=16 ROC_P2P_SDMA_SIZE=0
     ulimit -l unlimited 2>/dev/null || echo "note: could not lift the limit for locked memory (ulimit -l)" >&2

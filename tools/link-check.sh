@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a private copy and run it once. Never start an unchecked binary.
 set -euo pipefail
+export LC_ALL=C   # awk reads "4.75" as 4 under some language settings, German for example
 tmp=
 reason="Use tools/link-check.sh [--self-test]"
 code=2

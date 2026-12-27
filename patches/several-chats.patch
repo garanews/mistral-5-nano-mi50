@@ -1,0 +1,2080 @@
+diff --git a/docs/concurrent-serving.md b/docs/concurrent-serving.md
+index 813dc09..fa0e133 100644
+--- a/docs/concurrent-serving.md
++++ b/docs/concurrent-serving.md
+@@ -228,6 +228,46 @@ is loaded. The round takes any stream count, one included.
+    The last stream continues alone from its slot; it decodes on MTP until its drafter
+    context holds `QZ_Q4SW_MIN_CTX` rows, then returns to DFlash2.
+ 
++### NemoChonk (Nano), two cards: taking turns, and two chats in one step
++
++`core/chat_park.h`, off unless `QZ_PARK_GB` is set. Requests
++take turns: with others waiting, a request stops after
++`QZ_PARK_TURN_MS` (1500; 0 turns this off) at its next decode round, or between two full chunks
++of its prompt, and goes to the back of the queue. A request with images runs to its end.
++
++Nano's K/V is one positional arena per card, without pages. When a prompt leaves the
++conversation on the cards, that one is **parked**: its rows and up to four snapshots of the
++recurrent state go to pinned host memory, up to `QZ_PARK_GB` GiB for all of them. A later
++prompt that continues it brings them back, so it is not read again. A parked conversation
++that a stopped request still needs is never evicted; when there is no room for another one,
++the running request keeps the cards until it ends. No kernel and no graph changes. The copies
++run on the cards' compute streams.
++
++Of its snapshots a parked conversation keeps the newest, the one at the end of its last prompt, the
++one before that and the first. Clients leave the thinking out of the next prompt, so the end of the
++last prompt is where they go on. Thinking that reached its limit is closed by a second request of the
++server; that one does not count as a prompt.
++
++A stopped request goes on in its own rows at the row it stopped at, with its seed (sampling is
++keyed), so its tokens are the ones it gives alone. Only if the system had no memory to park it, it is
++read again and may round differently, as any prompt does that is read in other pieces. `tests/park/park_test.cpp` checks the bookkeeping
++without cards.
++
++With `QZ_TP2_PAIR=1` two requests **decode in one step** (`nc_tp2_two.h`, `nc_two_chats.h`, on the
++driver of `core/batch.h`). Each has half of the arena (region 0 and region 1) and its own recurrent
++state. The step is the two-row verify, except that a kernel which knows a position or a state starts
++once per row in its one-row form, so a row gives the numbers it gives alone. No kernel was added.
++
++- A prompt is always read in region 0. A request that decodes there is copied to region 1 first (on
++  the cards). Between two chunks of the prompt the neighbour decodes for half as long as the chunk took.
++- A request that leaves region 1 is parked, whether it ended or goes on. One left alone with region 0
++  free is copied back there and goes on in the ordinary path, which drafts. The pair does not draft.
++- An abort of all requests closes the pair: what is submitted after it starts afresh.
++- With a third request waiting, the one that has been in the pair longest leaves after `QZ_PARK_TURN_MS`.
++- Not in a pair: requests with images, and prompts of more than half of the context.
++
++`tests/park/pair_test.cpp` runs the real queue, driver and parking around a toy engine.
++
+ ### Output
+ 
+ On Qwen3.8 each row of the multi-stream verify does the same arithmetic, in the same order, as the
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 0161409..7afc1d5 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -131,6 +131,9 @@ requests by continuous batching ([concurrent serving](concurrent-serving.md)).
+ | `QZ_INK_BPROF` | off | Inkling: after each batch, the round's ms per part (drafts, verify, picks, commit, drafter fill, page growth); syncs between parts |
+ | `QZ_INK_MSCHK` | off | Inkling: the multi-stream verify's unit test. The first request is copied into batch slot 1 after 8 tokens; every round of later requests also runs a 2-stream verify and checks its rows bit-equal to the solo verify's and slot 1's picks against its own run. No batching. `2`: the same through the wide verify (slot 1 adds 8 rows), checked with a tolerance: per row the largest logit difference, and every top-1 flip against the solo row's margin (a flip whose margin is over twice the row's difference is reported as a clear flip, not rounding) |
+ | `QZ_Q4_PFPROF` | off | Qwen4: per prefill chunk, the first card's time per section kind summed over the layers (PLE, GDN, attention, exchanges, MoE, and inside them the mix, GDN projections / conv / scan, router, MoE sort, experts gate+up and down), from events between kernels (no syncs) |
++| `QZ_PARK_GB` | `0` | Nano, two cards: conversations the cards no longer hold stay in up to this many GiB of pinned host memory and come back without reading their prompt again ([concurrent serving](concurrent-serving.md)) |
++| `QZ_PARK_TURN_MS` | `1500` | Nano with `QZ_PARK_GB`: with others waiting, requests take turns of this length. `0`: each runs to its end |
++| `QZ_TP2_PAIR` | `0` | Nano, two cards, with `QZ_PARK_GB`: `1`: two requests decode in one step, each with half of the context ([concurrent serving](concurrent-serving.md)) |
+ | `QZ_SCHED_LOG` | off | One `qz_sched:` line per prefill, stop for a joiner (`yield`), `resume`, batch, hand-off and finished request, with ids, positions and times |
+ | `QZ_KV_POOL_PAGES` | all | Cap the VRAM pages the pool hands out, to test the page-out path |
+ | `QZ_VIRT` | `1` | `2` runs two cards per GPU, each on alternate CUs (CU-masked streams), so `QZ_TP=4` runs on two GPUs. Correct, not fast. Needs P2P. Not for Qwen4: its decode kernels give wrong output on the 30-CU halves |
+diff --git a/quartz/arch/nemochonk/nc_engine.h b/quartz/arch/nemochonk/nc_engine.h
+index a287e69..0305eba 100644
+--- a/quartz/arch/nemochonk/nc_engine.h
++++ b/quartz/arch/nemochonk/nc_engine.h
+@@ -178,6 +178,7 @@ struct nc_card {
+     std::vector<float *> conv_hist, ssm_st;  // per-layer GDP conv_hist + state (pointers into recr_slab)
+     float * recr_slab = nullptr;             // contiguous slab [n_recr * (ssm_st + conv_hist)] for 1-DMA prefix cache
+     size_t  recr_slab_bytes = 0;
++    float * recr2 = nullptr;                 // the same for the second conversation of a shared step (nc_tp2_two.h)
+     std::vector<float *> snap_ch, snap_st;   // verify_capacity()-1 snapshots per GDP layer
+     float *snap_slab=nullptr; // PRUEF8 owns all snap_st slices in one large allocation
+     float ** ssm_st_ptrs_d = nullptr, ** snap_st_ptrs_d = nullptr;
+@@ -242,7 +243,7 @@ struct nc_card {
+     hipGraphExec_t dec_exec = nullptr;
+ #if QZ_NC == 2
+     // {decode, verify 2/3/4, draft} x {dense, sparse, sparse with the wide top-k} x {argmax, argmax64}
+-    static constexpr int decode_modes = 9 * 3 * 2;
++    static constexpr int decode_modes = 9 * 3 * 2 + 15 * 2;   // the last 30: nc_tp2_two.h
+     hipGraphExec_t decode[decode_modes]{};
+ #endif
+     hipGraphExec_t mtp_exec = nullptr;
+@@ -824,6 +825,7 @@ struct nc_engine {
+             for (auto * p : K.vc_q8) if (p) (void) qz_dfree(p);
+             for (auto * p : K.vc_qs) if (p) (void) qz_dfree(p);
+             if (K.recr_slab) (void) qz_dfree(K.recr_slab);
++            if (K.recr2) (void) qz_dfree(K.recr2);
+             for (auto * p : K.snap_ch) if (p) (void) qz_dfree(p);
+             if (K.snap_slab) (void) qz_dfree(K.snap_slab);
+             else for (auto * p : K.snap_st) if (p) (void) qz_dfree(p);
+@@ -1353,6 +1355,12 @@ struct nc_engine {
+             for (int il = 0; il < hp.n_layer_all; ++il) if (hp.is_recr[il]) ++n_recr_cnt;
+             K.recr_slab_bytes = (size_t) n_recr_cnt * (st_elems + ch_elems) * sizeof(float);
+             if (K.recr_slab_bytes > 0) NC_CHECK(qz_dmalloc(&K.recr_slab, K.recr_slab_bytes, "nc recr slab"));
++#if QZ_NC == 2
++            if (K.recr_slab_bytes > 0 && exact_one("QZ_TP2_PAIR")) {
++                NC_CHECK(qz_dmalloc(&K.recr2, K.recr_slab_bytes, "nc recr slab"));
++                region_rows = capacity / 2 & ~63;
++            }
++#endif
+             // 84 MiB on TP2, outside the 256 MiB small-allocation arena.
+             const size_t snap_stride=(verify_capacity()-1)*st_elems;
+             if (pruef8 && load_mtp && n_recr_cnt)
+@@ -1556,9 +1564,9 @@ struct nc_engine {
+                 NC_CHECK(qz_dmalloc(&K.argmax_v,  (size_t) verify_capacity() * sizeof(float), "nc scratch"));
+                 NC_CHECK(qz_dmalloc(&K.argmax_i,  (size_t) verify_capacity() * sizeof(int32_t), "nc scratch"));
+             }
+-            NC_CHECK(qz_dmalloc(&K.meta_d,    3 * sizeof(int32_t), "nc scratch"));
++            NC_CHECK(qz_dmalloc(&K.meta_d,    8 * sizeof(int32_t), "nc scratch"));
+             NC_CHECK(hipHostMalloc(&K.toks_h,    (size_t) prompt_rows() * sizeof(int32_t), hipHostMallocDefault));
+-            NC_CHECK(hipHostMalloc(&K.meta_h,    3 * sizeof(int32_t), hipHostMallocDefault));
++            NC_CHECK(hipHostMalloc(&K.meta_h,    8 * sizeof(int32_t), hipHostMallocDefault));
+ #if QZ_NC == 2
+             if (link.reply) {
+                 static_assert(NC_MTP_MAX_T==4);
+@@ -3376,6 +3384,7 @@ struct nc_engine {
+ 
+ #else
+ #include "nc_tp2_mtp.h"
++#include "nc_tp2_two.h"
+ #include "nc_tp2_read.h"
+ #endif
+ 
+@@ -3402,7 +3411,7 @@ struct nc_engine {
+         const bool packets=wire.enabled() && prompt && !verifying && !draft && m>=128;
+         const bool halves=packets && wire.split && m>=256;
+         if (packets && link.last>UINT32_MAX-200) push::fail("packet sequence exhausted");
+-        if (has_mtp() && (!q8_on || (!draft && p0 != pos_cur) || pending_rows ||
++        if (has_mtp() && (!q8_on || (!draft && !pr.n && p0 != pos_cur) || pending_rows ||
+             (!draft && !verifying && drafted))) throw nc_error{};
+         if ((draft && (!has_mtp() || m != 1 || !want_logits || verifying)) ||
+             verifying != bool(pred)) throw nc_error{};
+@@ -3492,16 +3501,16 @@ struct nc_engine {
+         }
+         bool graph = false, replay = false, score_one = false;
+ #if QZ_NC == 2
+-        const int sparse = p0 >= hp.idx_top_k;
++        const int sparse = pr.n ? pair_sparse() : p0 >= hp.idx_top_k;
+         const bool broad = breit && verifying && m>=3 && q8_on && D==3072;
+         const bool use_argmax64 = trial.argmax64 && (!sam.smp || trial.samp64) && (draft || broad || (verifying ? m == 2 : m == 1));
+         // Requests can switch between sampling and greedy while graphs stay live.
+         const bool wide = sparse && wide_topk(m, p0);
+-        const int mode = verifying && m>4 ? 30+(m-5)*3+sparse+wide+(use_argmax64?12:0)
++        const int mode = pr.n ? pair_mode(use_argmax64) : verifying && m>4 ? 30+(m-5)*3+sparse+wide+(use_argmax64?12:0)
+             : (draft ? 4 : verifying ? m-1 : 0) * 3 + sparse + wide + (use_argmax64 ? 15 : 0);
+-        const bool mixed = !sparse && p0+m > hp.idx_top_k;
++        const bool mixed = !pr.n && !sparse && p0+m > hp.idx_top_k;
+         graph = !(use_four && prompt) && link.enabled && enable_graph[sparse] && !mixed && want_logits && !do_prof && !step.cards &&
+-                (draft || (verifying && (m == depth+1 || breit || policy.active())) ||
++                (draft || pr.n || (verifying && (m == depth+1 || breit || policy.active())) ||
+                  (m == 1 && (!has_mtp() || shifted_ready)));
+ #ifdef QZ_TP2_ROUTER_PROBE
+         if (router_probe) graph = false;
+@@ -3776,7 +3785,9 @@ struct nc_engine {
+                             K.attn_out, K.g_buf, l.ssm_norm, h_ssm_loc, hp.rms_eps, len);
+                     } else {
+ #if QZ_NC == 2
+-                        if (vmix) {
++                        if (pr.n && !vmix) push::fail("two conversations: mixer");
++                        if (pr.n) pair_scan(K,il);
++                        else if (vmix) {
+                             if (len < 3) tp2::post_rows(len,[&](auto rows){ nano4::scan<decltype(rows)::value>(K,il,hp); });
+                             else nano4::wide_rows(len,[&](auto rows){ nano4::scan<decltype(rows)::value>(K,il,hp); });
+                         } else
+@@ -3811,7 +3822,11 @@ struct nc_engine {
+                         gemm(c, K.attn_out, l.wo, upd_mb, len);
+                     if (c == 0) P.mark(2);
+                 } else {
++#if QZ_NC == 2
++                    const bool need_sparse = pr.n ? pair_sparse() : p0_mb + len > hp.idx_top_k;
++#else
+                     const bool need_sparse = (p0_mb + len > hp.idx_top_k);
++#endif
+                     const float idx_scale = 1.0f / std::sqrt((float) (hp.idx_n_head * hp.idx_head_dim));
+ #if QZ_NC == 2
+                     bool index_step = false;   // index heads, norms and store in two starts, see index_inputs.h
+@@ -3872,7 +3887,11 @@ struct nc_engine {
+                     }
+                     const int32_t *position = graph ? K.meta_d + 1 : nullptr;
+ #if QZ_NC == 2
+-                    if (index_step) {
++                    if (pr.n) {
++                        if (!index_step) push::fail("two conversations: index");
++                        pair_store(K,il,query_q,query_s,graph);
++                        pair_select(K,il,graph);
++                    } else if (index_step) {
+                         const KeyStore keys{K.k_buf,K.v_buf,K.idx_k,K.kc[il],K.vc[il],K.ikc[il],l.idx_k_norm,l.idx_k_norm_b,hp.ln_eps,
+                             int(p0_mb),position,K.ikc_q8[il],K.ikc_qs[il],K.kc_q8[il],K.kc_qs[il],K.vc_q8[il],K.vc_qs[il]};
+                         const Slab query{l.idx_q_b.decode_v,l.idx_q_b.decode_s,K.idx_q,need_sparse?512:0};
+@@ -3888,7 +3907,11 @@ struct nc_engine {
+                         k_nc_kv_store<<<len, 256, 0, K.st>>>(K.k_buf, K.v_buf, K.idx_k, K.kc[il], K.vc[il], K.ikc[il], p0_mb, position, hp.head_dim, hp.idx_head_dim, len, K.ikc_q8[il], K.ikc_qs[il], K.kc_q8[il], K.kc_qs[il], K.vc_q8[il], K.vc_qs[il]);
+                     }
+                     step.mark(c, S::index);
++#if QZ_NC == 2
++                    if (need_sparse && !pr.n) {
++#else
+                     if (need_sparse) {
++#endif
+                         if (score_one) {
+                             // Fixed launch size, dynamic valid prefix. Same stable
+                             // full-precision radix selector as the eager TP2 path.
+@@ -3957,7 +3980,10 @@ struct nc_engine {
+                     bool out_codes = false;
+ #if QZ_NC == 2
+                     const bool merge_codes = q8_on && (len == 1 || verifying) && l.wo.decode_v && l.wo.K == h_att_loc*256;
+-                    if (split_mqa && need_sparse && verifying) {
++                    if (pr.n) {
++                        pair_attention(K,il,merge_codes,graph);
++                        out_codes = merge_codes;
++                    } else if (split_mqa && need_sparse && verifying) {
+                         out_codes = verify_split(c,il,p0_mb,len,merge_codes);
+                     } else
+ #endif
+@@ -5037,7 +5063,8 @@ struct nc_engine {
+ 
+         if (!draft && !verifying) pos_cur = p0 + m;
+ #if QZ_NC == 2
+-        if (!replay && !draft && has_mtp()) main_hidden(m,p0);
++        if (pr.n) { if (!replay && has_mtp()) pair_hidden(graph); }
++        else if (!replay && !draft && has_mtp()) main_hidden(m,p0);
+         // Replay also completed the single-row fallback after a rejected draft.
+         shifted_ready=false;
+ #else
+@@ -5145,7 +5172,8 @@ struct nc_engine {
+                 k.meta_h[0] = toks[0];
+                 k.meta_h[1] = p0;
+                 memcpy(k.meta_h+2, &base, sizeof(base));
+-                NC_CHECK(hipMemcpyAsync(k.meta_d,k.meta_h,3*sizeof(int32_t),hipMemcpyHostToDevice,k.st));
++                for (int i = 0; i < pr.n; ++i) { k.meta_h[3+i] = pr.pos[i]; k.meta_h[5+i] = pr.pos[i] - 1; }
++                NC_CHECK(hipMemcpyAsync(k.meta_d,k.meta_h,(pr.n ? 7 : 3)*sizeof(int32_t),hipMemcpyHostToDevice,k.st));
+             }
+             // No intervening wait. Each graph contains one ordered local
+             // stream, and each send precedes the corresponding receive.
+@@ -5284,7 +5312,7 @@ struct nc_engine {
+             for (int c : {0,1}) sam.tk[c].assign(C[c].topk_h, C[c].topk_h + rows*TOPK_ROW);
+             // index of the token that row 0 chooses: a draft at p0 reads the token at p0 + 1
+             sam.key0 = (int64_t) p0 + (draft ? 2 : verifying ? 1 : m);
+-            for (int t = 0; t < rows; ++t) {
++            if (!pr.n) for (int t = 0; t < rows; ++t) {   // rows of two conversations have a sampler each
+                 const int id = sam.sample_row(t);
+                 if (id < 0 || id >= hp.n_vocab) throw nc_error{};
+                 if (verifying) pred[t] = id;
+diff --git a/quartz/arch/nemochonk/nc_model.cpp b/quartz/arch/nemochonk/nc_model.cpp
+index 00c330b..780b53d 100644
+--- a/quartz/arch/nemochonk/nc_model.cpp
++++ b/quartz/arch/nemochonk/nc_model.cpp
+@@ -1,10 +1,13 @@
+ // NemoChonk (Mistral 5 Nano 95B-A7B) C API entry point (qz_nemochonk_create).
+ #include "arch.h"
++#include "core/batch.h"
++#include "core/chat_park.h"
+ #include "core/prefix_cache.h"
+ #include "pixtral_stream.h"
+ #include "nc_engine.h"
+ #include "qz_names.h"
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <chrono>
+ #include <cstdio>
+@@ -20,7 +23,7 @@ struct nc_ctx final : qz_ctx {
+     qz_pcache prefix;
+     std::string model_name;
+     std::atomic<int> aborted{0};
+-    bool broken = false;   // engine thread only: a failed exchange or kernel, nothing runs after it
++    std::atomic<bool> broken{false};   // set by the engine thread only: a failed exchange or kernel, nothing runs after it
+ 
+ #if QZ_NC == 2
+     // QZ_TP2_STAND=QSCDGBEMHKXYZR[A[P]]: the measured switch set the server runs with, the long
+@@ -80,7 +83,47 @@ struct nc_ctx final : qz_ctx {
+         hipStream_t streams[QZ_NC_MAX] = {};
+         for (int c = 0; c < nc::nc_engine::TP; ++c) streams[c] = engine.C[c].st;
+         prefix.init(blobs, 16, streams, nc::nc_engine::TP);
++#if QZ_NC == 2
++        // QZ_PARK_GB=<n>: conversations the cards no longer hold stay in up to n GiB of host memory.
++        // QZ_PARK_TURN_MS (1500, 0: off): with others waiting, requests take turns of this length.
++        const char * gb = getenv("QZ_PARK_GB");
++        if (!gb || atof(gb) <= 0 || engine.use_four) return;
++        std::vector<qz_span> rows;
++        for (size_t il = 0; il < engine.C[0].kc.size(); ++il) {
++            if (!engine.C[0].kc[il]) continue;
++            qz_span k, v, i;
++            for (int c = 0; c < 2; ++c) { auto & K = engine.C[c]; k.live[c] = K.kc[il]; v.live[c] = K.vc[il]; i.live[c] = K.ikc[il]; }
++            k.row = v.row = engine.hp.head_dim * sizeof(__half);
++            i.row = engine.hp.idx_head_dim * sizeof(__half);
++            rows.insert(rows.end(), {k, v, i});
++        }
++        park.init(&prefix, rows, (size_t) (atof(gb) * (1 << 30)), [this](int id) { return sched.resumes(id); });
++        const char * ms = getenv("QZ_PARK_TURN_MS");
++        turn_ms = ms ? atoi(ms) : 1500;
++        fprintf(stderr, "nemochonk: chats park in up to %s GiB, %zu layers, turns of %d ms\n", gb, rows.size() / 3, turn_ms);
++        // QZ_TP2_PAIR=1: two conversations decode in one step, each in half of the context.
++        if (!engine.pair_ready()) return;
++        std::vector<qz_blob> own = blobs;
++        for (int c = 0; c < 2; ++c) {
++            own[0].live[c] = engine.C[c].recr2;
++            if (own.size() > 1) own[1].live[c] = engine.C[c].mtp_h + engine.hp.n_embd;
++        }
++        second.init(own, 3, streams, 2);
++        park.add_second(&second, engine.region_rows);
++        fprintf(stderr, "nemochonk: two chats decode together, up to %d tokens each\n", engine.region_rows);
++#endif
+     }
++#if QZ_NC == 2
++    qz_park park;
++    qz_pcache second;     // of the conversation in the engine's region 1
++    int turn_ms = 0;
++    bool supports_yield() const override { return park.on() && turn_ms > 0; }
++    void park_line(const char * what) const {
++        if (sched_log) fprintf(stderr, "nemochonk: %s, %zu chats parked, %.2f GiB, %lu saved (%llu rows), %lu loaded (%llu rows), %lu dropped\n",
++                               what, park.parked(), park.bytes() / double(1 << 30), park.saves, park.rows_out, park.loads, park.rows_in, park.evicted);
++    }
++    const bool sched_log = getenv("QZ_SCHED_LOG") && atoi(getenv("QZ_SCHED_LOG"));
++#endif
+ 
+     ~nc_ctx() override {
+         engine.timer.arm(120);
+@@ -92,6 +135,10 @@ struct nc_ctx final : qz_ctx {
+                     for (void * p : sn.host[c])
+                         if (p) (void) hipHostFree(p);
+             }
++#if QZ_NC == 2
++            if (park.on()) park.close();
++            for (auto & sn : second.slots) for (auto & h : sn.host) for (void * p : h) if (p) (void) hipHostFree(p);
++#endif
+         }
+     }
+ 
+@@ -117,7 +164,9 @@ struct nc_ctx final : qz_ctx {
+         if (rows_next + n > engine.extra_cap) {
+             // The cached prompt may hold ids whose rows change now.
+             rows_next = 0;
+-            prefix.drop();
++            const auto image = [&](uint64_t k) { return k >= (uint64_t) engine.hp.n_vocab; };
++            if (!park.on() || std::any_of(prefix.keys.begin(), prefix.keys.end(), image)) { prefix.drop(); park.lost(); }
++            if (park.on()) park.forget(image);
+             if (reset) *reset = 1;
+         }
+         const int at = rows_next;
+@@ -226,6 +275,9 @@ struct nc_ctx final : qz_ctx {
+     bool keyed_sampling() const override { return true; }
+ #endif
+     void abort() override { aborted.store(1); }
++#if QZ_NC == 2
++#include "nc_two_chats.h"
++#endif
+     void clear_abort() override { aborted.store(0); }
+ 
+     int generate(const int32_t * prompt, int n_prompt, const int * /*images*/, int n_images,
+@@ -279,6 +331,17 @@ struct nc_ctx final : qz_ctx {
+             const auto t0 = std::chrono::steady_clock::now();
+             std::vector<uint64_t> pkeys(n_prompt);
+             for (int i = 0; i < n_prompt; ++i) pkeys[i] = (uint32_t) prompt[i];
++#if QZ_NC == 2
++            // A picture's rows can be overwritten while its request waits, so those run to their end.
++            const bool turns = !cap && supports_yield() && max_new > 0 && std::none_of(pkeys.begin(), pkeys.end(), [&](uint64_t k) { return k >= (uint64_t) engine.hp.n_vocab; });
++            auto rest = [&](int rows) {
++                if (!turns) return false;
++                if (yield_flag.load()) return true;                       // a picture waits for the cards
++                if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < turn_ms) return false;
++                return sched.turn = sched.others() && park.room(rows);
++            };
++            if (park.on()) { park.enter(pkeys, n_prompt, req_id); park_line("next request"); }
++#endif
+ 
+             int p_start = 0;
+             if (!prefix.slots.empty()) {
+@@ -304,6 +367,9 @@ struct nc_ctx final : qz_ctx {
+                 engine.reset();
+             }
+ 
++#if QZ_NC == 2
++            if (park.on()) park.started(p_start, n_prompt - req_emitted);
++#endif
+             int next_tok = 0;
+             const int step = engine.chunk_rows();
+ #if QZ_NC == 2
+@@ -313,7 +379,13 @@ struct nc_ctx final : qz_ctx {
+ #endif
+             // With snapshots at the chunk ends, a prompt resumed off the grid returns to it first.
+             for (int p0 = p_start, m; p0 < n_prompt; p0 += m) {
+-                if (aborted.load()) { prefix.drop(); return finish(2); }
++                if (aborted.load() || (enter_abort && enter_abort->load())) {
++                    prefix.drop();
++#if QZ_NC == 2
++                    park.lost();
++#endif
++                    return finish(2);
++                }
+                 m = std::min(ends ? step - p0 % step : step, n_prompt - p0);
+                 const bool last = (p0 + m == n_prompt);
+                 next_tok = engine.forward_chunk(prompt + p0, m, p0, last, false, nullptr, true);
+@@ -321,11 +393,27 @@ struct nc_ctx final : qz_ctx {
+                 // State at this chunk's end, a multiple of step. A later prompt that shares the text
+                 // up to here rounds as in a cold run if every chunk before it was a full one.
+                 if (!last && ends) prefix.take(p0 + m);
++#if QZ_NC == 2
++                // Between full chunks the prompt goes on later exactly as without the pause.
++                if (!last && ends && (p0 + m) % step == 0 && rest(p0 + m)) {
++                    prefix.keys.assign(pkeys.begin(), pkeys.begin() + p0 + m);
++                    park.stopped(req_id);
++                    st.prefill_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++                    return finish(5);
++                }
++                if (!last && cap && ends && (p0 + m) % step == 0) {
++                    prefix.keys.assign(pkeys.begin(), pkeys.begin() + p0 + m);
++                    if (!between_chunks(t0, p0 + m)) { park.stopped(req_id); return finish(5); }
++                }
++#endif
+             }
+             if (!prefix.slots.empty()) {
+                 prefix.keys = pkeys;
+                 prefix.take(n_prompt);
+             }
++#if QZ_NC == 2
++            if (cap) { cap->read = true; cap->token = next_tok; return finish(5); }
++#endif
+             const auto t1 = std::chrono::steady_clock::now();
+             st.prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+ 
+@@ -362,6 +450,9 @@ struct nc_ctx final : qz_ctx {
+             int32_t cur_tok = next_tok;
+             while (why == 0 && st.n_gen < max_new) {
+                 if (aborted.load()) { why = 2; break; }
++#if QZ_NC == 2
++                if (rest(cur_pos)) { why = 5; break; }
++#endif
+                 const int rem = max_new - st.n_gen;
+                 const int max_k_ctx = engine.capacity - cur_pos - 2;
+                 const int mtp_k = can_mtp ? std::min(cur_mtp_k, std::min(rem - 1, max_k_ctx)) : 0;
+@@ -448,12 +539,19 @@ struct nc_ctx final : qz_ctx {
+                 if (why == 2) prefix.drop();
+                 else if (cur_pos > n_prompt && !engine.use_four) prefix.take(cur_pos);
+             }
++#if QZ_NC == 2
++            if (why == 2) park.lost();
++            if (why == 5) park.stopped(req_id);
++#endif
+             const auto t2 = std::chrono::steady_clock::now();
+             st.decode_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+             return finish(why);
+         } catch (const nc::nc_error &) {
+             if (QZ_NC == 2) broken = true;   // the cards' state is unknown: no further kernels
+             prefix.drop();
++#if QZ_NC == 2
++            park.lost();
++#endif
+             return finish(-1);
+         }
+     }
+diff --git a/quartz/arch/nemochonk/nc_tp2_two.h b/quartz/arch/nemochonk/nc_tp2_two.h
+new file mode 100644
+index 0000000..9fce591
+--- /dev/null
++++ b/quartz/arch/nemochonk/nc_tp2_two.h
+@@ -0,0 +1,147 @@
++// Included inside nc_engine (TP2 only). Two conversations in one decode step (docs/concurrent-serving.md).
++// Each holds a region of the K/V arena (0 from row 0, 1 from row `region_rows`) and its own recurrent state. A step
++// takes one row of each: whatever does not know a position runs as in a two-row verify, the few kernels that
++// do start once per row in their one-row form, on that row's region, state and position. So a row gives the
++// numbers it gives alone.
++    struct {
++        int n = 0;                  // rows of this step, 0: an ordinary one
++        int region[2] = {}, pos[2] = {};
++    } pr;
++    int region_rows = 0;                   // rows per region, 0: off
++    static constexpr int PAIR_MODES = 54;           // the first of their recorded plans
++
++    // 0: up to 2,048 positions, all seen. 1: selected keys, one block per row. 2: selected, many blocks.
++    int row_class(int pos) const { return pos < hp.idx_top_k ? 0 : wide_topk(1,pos) ? 2 : 1; }
++    bool pair_sparse() const { bool s = false; for (int r = 0; r < pr.n; ++r) s |= row_class(pr.pos[r]) > 0; return s; }
++    int pair_mode(bool argmax64) const {
++        const int plan = pr.n == 2 ? row_class(pr.pos[0])*3 + row_class(pr.pos[1]) : 9 + pr.region[0]*3 + row_class(pr.pos[0]);
++        return PAIR_MODES + 2*plan + argmax64;
++    }
++    // In a recorded plan the positions come from meta_d: [3..4] each row's, [5..6] the one before.
++    const int32_t *row_at(const nc_card &k, bool graph, int r, bool before=false) const {
++        return graph ? k.meta_d + 3 + 2*before + r : nullptr;
++    }
++    size_t first_row(int r) const { return size_t(pr.region[r])*region_rows; }
++
++    void pair_scan(nc_card &k, int il) {
++        const auto &l = k.ly[il];
++        constexpr int G = 12;
++        for (int r = 0; r < pr.n; ++r) {
++            nano4::Batch w{};
++            w.q = k.q_buf + r*G*128; w.k = k.k_buf + r*3*G*128; w.v = k.v_buf + r*3*G*64; w.gate = k.g_buf + r*G*64;
++            w.alpha = k.ssm_g + r*G; w.beta = k.ssm_b + r*3*G;
++            const nano4::ScanWeights b{l.ssm_conv1d,l.ssm_dt_b,l.ssm_a,l.ssm_norm,hp.ssm_decay_min,hp.rms_eps};
++            float *state = pr.region[r] ? k.recr2 + (k.ssm_st[il] - k.recr_slab) : k.ssm_st[il];
++            nano4::state_scan<1><<<G,256,0,k.st>>>(w,b,reinterpret_cast<nano4::State*>(state),
++                {k.aq_sh_mid + r*G*64,k.as_sh_mid + r*G*2},nullptr,nullptr);
++        }
++    }
++    void pair_store(nc_card &k, int il, const int8_t *query_q, const float *query_s, bool graph) {
++        const auto &l = k.ly[il];
++        for (int r = 0; r < pr.n; ++r) {
++            const size_t at = first_row(r);
++            const KeyStore keys{k.k_buf + r*256,k.v_buf + r*256,k.idx_k + r*128,k.kc[il] + at*256,k.vc[il] + at*256,k.ikc[il] + at*128,
++                l.idx_k_norm,l.idx_k_norm_b,hp.ln_eps,pr.pos[r],row_at(k,graph,r),nullptr,nullptr,nullptr,nullptr,nullptr,nullptr};
++            const Slab query{l.idx_q_b.decode_v,l.idx_q_b.decode_s,k.idx_q + r*512,row_class(pr.pos[r]) ? 512 : 0};
++            k_nc_index_store<3072,1><<<index_store_groups(1,query),256,0,k.st>>>(query_q + r*3072,query_s + r*96,query,keys);
++        }
++    }
++    // The scores of all rows first: the parts of the attention below take their place.
++    void pair_select(nc_card &k, int il, bool graph) {
++        const int top = hp.idx_top_k;
++        for (int r = 0; r < pr.n; ++r) {
++            const int kind = row_class(pr.pos[r]), p = pr.pos[r];
++            if (!kind) continue;
++            const int32_t *at = row_at(k,graph,r);
++            float *scores = k.dsa_scores + size_t(r)*capacity;
++            int32_t *sel = k.dsa_sel + size_t(r)*top;
++            k_nc_dsa_score_walk<1><<<nc_score_groups(1),256,0,k.st>>>(k.idx_q + r*512,k.idx_w + r*4,k.ikc[il] + first_row(r)*128,
++                scores,p,capacity,1,at);
++            if (kind == 1) { k_nc_dsa_topk<true><<<1,512,0,k.st>>>(scores,sel,p,capacity,top,1,at); continue; }
++            const dim3 all(TOPK_BLOCKS,1);
++            uint32_t *g = k.topk + size_t(r)*TOPK_WORDS;
++            k_nc_dsa_topk_wide<0><<<all,256,0,k.st>>>(scores,sel,g,p,capacity,top,at);
++            k_nc_dsa_topk_wide<1><<<all,256,0,k.st>>>(scores,sel,g,p,capacity,top,at);
++            k_nc_dsa_topk_wide<2><<<all,256,0,k.st>>>(scores,sel,g,p,capacity,top,at);
++            k_nc_dsa_topk_wide<3><<<all,256,0,k.st>>>(scores,sel,g,p,capacity,top,at);
++            k_nc_dsa_topk_wide<4><<<all,256,0,k.st>>>(scores,sel,g,p,capacity,top,at);
++            k_nc_zero_words<<<32,256,0,k.st>>>(g,TOPK_WORDS);
++        }
++    }
++    void pair_attention(nc_card &k, int il, bool codes, bool graph) {
++        for (int r = 0; r < pr.n; ++r) {
++            const size_t at = first_row(r)*256;
++            const float *q = k.q_buf + r*h_att_loc*256;
++            float *parts = k.dsa_scores + size_t(r)*h_att_loc*64*258;
++            if (row_class(pr.pos[r]))
++                k_nc_tp2_split_many<<<dim3(64,h_att_loc,1),64,0,k.st>>>(q,k.kc[il] + at,k.vc[il] + at,k.dsa_sel + size_t(r)*hp.idx_top_k,parts);
++            else
++                k_nc_tp2_split_dense<<<dim3(64,h_att_loc,1),64,0,k.st>>>(q,k.kc[il] + at,k.vc[il] + at,pr.pos[r],row_at(k,graph,r),parts);
++        }
++        k_nc_tp2_merge<<<h_att_loc*pr.n,256,0,k.st>>>(k.dsa_scores,k.attn_out,codes ? k.aq_sh_mid : nullptr,k.as_sh_mid);
++    }
++    // The drafter's rows go along, so a conversation that is alone again drafts as before. mtp_h keeps the
++    // last hidden row of region 0 in row 0 and of region 1 in row 1.
++    void pair_hidden(bool graph) {
++        const int D = hp.n_embd, il = hp.n_layer;
++        const bool two = std::exchange(verifying,false);   // one row at a time below, as after a commit
++        for (int c : {0,1}) {
++            on(c);
++            auto &k = C[c];
++            const auto &l = k.ly[il];
++            k_nc_hc_read_raw<<<pr.n,256,0,k.st>>>(k.streams,k.hc_head_read,k.upd,D,pr.n);
++            for (int r = 0; r < pr.n; ++r) {
++                float *hidden = k.mtp_h + pr.region[r]*D;
++                const size_t at = first_row(r);
++                draft_input(c,(graph && pr.n == 1 ? k.meta_d : k.toks_d) + r,hidden);
++                gemm(c,k.cur,l.wk,k.k_buf,1);
++                gemm(c,k.cur,l.wv,k.v_buf,1,1.f,true);
++                gemm(c,k.cur,l.idx_k,k.idx_k,1,1.f,true);
++                k_nc_layernorm<<<1,256,0,k.st>>>(k.idx_k,l.idx_k_norm,l.idx_k_norm_b,k.idx_k,128,hp.ln_eps,1);
++                k_nc_kv_store<<<1,256,0,k.st>>>(k.k_buf,k.v_buf,k.idx_k,k.kc[il] + at*256,k.vc[il] + at*256,k.ikc[il] + at*128,
++                    pr.pos[r] - 1,row_at(k,graph,r,true),256,128,1);
++                NC_CHECK(hipMemcpyAsync(hidden,k.upd + r*D,D*sizeof(float),hipMemcpyDeviceToDevice,k.st));
++            }
++        }
++        verifying = two;
++    }
++
++    bool pair_ready() const {
++        return region_rows > 0 && C[0].recr2 && C[1].recr2 && link.enabled && walk && local_score && split_mqa && splits_dense() && C[0].topk &&
++               q8_on && hp.n_embd == 3072 && h_ssm_loc == 12 && h_att_loc == 8 && fast_mixer && two_mixer && !use_four && verify_capacity() >= 2;
++    }
++    // One step: row r reads toks[r] at pos[r] of its region. out: each row's most likely next token. With
++    // sam.smp set the candidates of row r are in sam's rows. A prompt may be half read in region 0 meanwhile.
++    void run_rows(int n, const int *region, const int *pos, const int32_t *toks, int32_t *out) {
++        if (n < 1 || n > 2 || !pair_ready() || pending_rows || drafted || verifying) throw nc_error{};
++        for (int r = 0; r < n; ++r) if (pos[r] < 1 || pos[r] >= region_rows || (n == 2 && region[r] != r)) throw nc_error{};
++        const int cur = pos_cur;
++        const bool ready_kv = shifted_ready;
++        pr.n = n;
++        for (int r = 0; r < n; ++r) { pr.region[r] = region[r]; pr.pos[r] = pos[r]; }
++        verifying = n == 2;
++        const int one = forward_chunk(toks,n,pos[0],true,false,n == 2 ? out : nullptr);
++        if (n == 1) out[0] = one;
++        verifying = false;
++        pr.n = 0;
++        pos_cur = cur;
++        shifted_ready = ready_kv;
++    }
++    // The conversation in region 0 (rows of it) goes to region 1, or the one there comes back.
++    void to_second(int rows) { move_rows(rows,true); }
++    void to_first(int rows) { move_rows(rows,false); pos_cur = rows; shifted_ready = false; }
++    void move_rows(int rows, bool up) {
++        if (!pair_ready() || rows < 1 || rows > region_rows) throw nc_error{};
++        for (int c : {0,1}) {
++            on(c);
++            auto &k = C[c];
++            auto copy = [&](__half *x, size_t dim) {
++                if (x) NC_CHECK(hipMemcpyAsync(x + (up ? region_rows*dim : 0),x + (up ? 0 : region_rows*dim),rows*dim*sizeof(__half),hipMemcpyDeviceToDevice,k.st));
++            };
++            for (size_t il = 0; il < k.kc.size(); ++il) { copy(k.kc[il],hp.head_dim); copy(k.vc[il],hp.head_dim); copy(k.ikc[il],hp.idx_head_dim); }
++            float *h[2] = {k.mtp_h,k.mtp_h + hp.n_embd};
++            NC_CHECK(hipMemcpyAsync(up ? k.recr2 : k.recr_slab,up ? k.recr_slab : k.recr2,k.recr_slab_bytes,hipMemcpyDeviceToDevice,k.st));
++            if (k.mtp_h) NC_CHECK(hipMemcpyAsync(h[up],h[!up],hp.n_embd*sizeof(float),hipMemcpyDeviceToDevice,k.st));
++        }
++        on(0);
++    }
+diff --git a/quartz/arch/nemochonk/nc_two_chats.h b/quartz/arch/nemochonk/nc_two_chats.h
+new file mode 100644
+index 0000000..71beb83
+--- /dev/null
++++ b/quartz/arch/nemochonk/nc_two_chats.h
+@@ -0,0 +1,168 @@
++// Included inside nc_ctx (TP2). Two requests decode in one step (docs/concurrent-serving.md), on core/batch.h's
++// driver. A prompt is read by generate() itself, always in the engine's region 0; a request that decodes there
++// moves to region 1 first. Each gets the tokens it gets alone. Without a neighbour a request goes back to
++// generate(), which drafts.
++    using steady = std::chrono::steady_clock;
++    struct reading { bool read = false, over = false; int32_t token = 0; } * cap = nullptr;   // generate() ends after the prompt
++    struct stream : qz_bstream {
++        int region = -1;                  // -1: nothing of it is on the cards that leave() has to keep
++        bool over = false;                // its turn is over, others wait
++        bool sampled = false;
++        qz_sampling chain;
++        steady::time_point since{};
++    };
++    stream * at[2] = {};                  // who decodes in which region
++
++    int max_batch() const override { return turn_ms > 0 && park.on() && second.ncard && !second.slots.empty() ? 2 : 1; }
++    bool batchable(const qz_req & r) const override {
++        qz_sampling chain;
++        return max_batch() == 2 && !broken && r.max_new > 0 && r.n_images == 0 && r.n_prompt > 0 &&
++               r.n_prompt < engine.region_rows - 64 && (r.greedy || qz_sampling_from_c(&r.smp, chain)) &&
++               std::all_of(r.prompt.begin(), r.prompt.end(), [&](int32_t t) { return t >= 0 && t < engine.hp.n_vocab; });
++    }
++    static double ms_since(steady::time_point t) { return std::chrono::duration<double, std::milli>(steady::now() - t).count(); }
++
++    // Between two chunks of a prompt: the neighbour decodes for half as long as the chunk took, pictures are
++    // read. False: this prompt's turn is over, another request comes first.
++    steady::time_point chunk_start{};
++    bool between_chunks(steady::time_point start, int rows) {
++        const auto t = steady::now();
++        const double share = std::chrono::duration<double, std::milli>(t - std::max(start, chunk_start)).count() / 2;
++        while (batch_tick && batch_tick() && ms_since(t) < share) {}
++        sched.run_fns();
++        if (broken) throw nc::nc_error{};
++        engine.timer.arm(60);
++        chunk_start = steady::now();
++        return !(cap->over = ms_since(start) >= turn_ms && sched.others() && park.room(rows));
++    }
++    std::vector<uint64_t> rows_of(const stream & b) const {
++        std::vector<uint64_t> k;
++        k.reserve(b.pos);
++        for (int i = 0; i < b.pos; ++i) k.push_back((uint32_t) (i < b.r->n_prompt ? b.r->prompt[i] : b.gen[i - b.r->n_prompt]));
++        return k;
++    }
++
++    bool enter_stream(stream & b) {       // always true: what ends here leaves with the next round
++        qz_req & r = *b.r;
++        nc::watchdog::scope copies(engine.timer, 60);
++        if (stream * a = std::exchange(at[0], nullptr); a && (a->end || broken)) a->region = -1;   // it ended with its first
++        else if (a) {                                                      // token: the cards hold it as after any prompt
++            try {
++                engine.to_second(a->pos);
++                prefix.keys = rows_of(*a);
++                park.moved();
++                a->region = 1;
++                at[1] = a;
++            } catch (const nc::nc_error &) { broken = true; }
++        }
++        reading done;
++        cap = &done;
++        owner_req = r.owner; req_slice = r.slice; req_id = r.id; req_emitted = (int) r.emitted.size();
++        qz_stats st{};
++        const int rc = generate(r.prompt.data(), r.n_prompt, nullptr, 0, r.max_new, r.stop.empty() ? nullptr : r.stop.data(), r.n_stop,
++                                nullptr, nullptr, &st, r.greedy ? nullptr : &r.smp);
++        cap = nullptr;
++        b.n_cached = st.n_cached;
++        if (rc || !done.read || r.abort || aborted.load()) {              // read to the end and aborted: no first token
++            b.end = true; b.stop = done.read ? 2 : st.stop; b.over = done.over;
++            if (rc) b.stop = -1;
++            return true;
++        }
++        b.sampled = !r.greedy && qz_sampling_from_c(&r.smp, b.chain);
++        b.region = 0;
++        at[0] = &b;
++        b.pos = r.n_prompt;
++        b.anchor = done.token;
++        b.since = steady::now();
++        qz_bemit(b, &done.token, 1);
++        return true;
++    }
++    bool room_for(stream & b) {
++        if (b.end) return true;
++        if (broken || b.pos + 1 >= engine.region_rows) return false;
++        // Both places taken and others waiting: who has been here longest makes room.
++        if (cap || !at[0] || !at[1] || at[0]->end || at[1]->end || ms_since(b.since) < turn_ms) return true;
++        const stream & n = *at[1 - b.region];
++        if (n.since < b.since || (n.since == b.since && b.region == 1)) return true;
++        return !(b.over = sched.others() && park.room(b.pos));
++    }
++    void round_of(std::vector<stream *> & L) {
++        const int n = (int) L.size();
++        if (broken) {                     // a picture between two rounds may have failed
++            for (stream * b : L) { b->end = true; b->stop = -1; }
++            return;
++        }
++        stream * row[2] = {L[0], n == 2 ? L[1] : nullptr};
++        if (n == 2 && row[0]->region) std::swap(row[0], row[1]);
++        int region[2], pos[2];
++        int32_t in[2], out[2];
++        const qz_sampling * before = engine.sam.smp;
++        engine.sam.smp = nullptr;
++        for (int i = 0; i < n; ++i) {
++            region[i] = row[i]->region; pos[i] = row[i]->pos; in[i] = row[i]->anchor;
++            if (row[i]->sampled) engine.sam.smp = &row[i]->chain;     // the candidates come along
++        }
++        try {
++            engine.timer.arm(60);
++            engine.run_rows(n, region, pos, in, out);
++            for (int i = 0; i < n; ++i) if (row[i]->sampled) {
++                engine.sam.keyed = true; engine.sam.ncard = 2;
++                engine.sam.smp = &row[i]->chain;
++                engine.sam.key0 = (int64_t) pos[i] + 1 - i;
++                out[i] = engine.sam.sample_row(i);
++                if (out[i] < 0 || out[i] >= engine.hp.n_vocab) throw nc::nc_error{};
++            }
++        } catch (const nc::nc_error &) {
++            broken = true;
++            for (int i = 0; i < n; ++i) { row[i]->end = true; row[i]->stop = -1; }
++        }
++        engine.sam.smp = before;
++        engine.timer.arm(0);              // a client may block as long as its socket does
++        if (broken) return;
++        for (int i = 0; i < n; ++i) {
++            stream & b = *row[i];
++            b.tpos = b.pos++; b.tn = 1;
++            b.anchor = out[i];
++            ++b.rounds; ++b.rows;
++            qz_bemit(b, &out[i], 1);
++        }
++    }
++    void leave_stream(stream & b) {
++        nc::watchdog::scope copies(engine.timer, 60);
++        if (b.region >= 0) {
++            at[b.region] = nullptr;
++            const bool keep = !broken && b.stop != 2 && b.stop != -1;
++            if (b.region == 1 && keep && b.hand && !at[0]) {      // it goes on alone, and drafts again
++                try {
++                    second.keys = rows_of(b);
++                    if (b.pos > b.r->n_prompt) second.take(b.pos);
++                    park.saves_first();
++                    engine.to_first(b.pos);
++                    park.back(b.r->id);
++                } catch (const nc::nc_error &) { broken = true; }
++            } else if (b.region == 1) {
++                if (keep) { second.keys = rows_of(b); if (b.pos > b.r->n_prompt) second.take(b.pos); park.leave_second(b.stop == 5 ? b.r->id : 0); }
++                else park.lost_second();
++            } else if (keep) {
++                prefix.keys = rows_of(b);
++                if (b.pos > b.r->n_prompt) prefix.take(b.pos);
++                engine.pos_cur = b.pos;
++                if (b.stop == 5) park.stopped(b.r->id);
++            } else { prefix.drop(); park.lost(); }
++        }
++        if (b.stop == 5 && b.over) sched.turn = true;    // to the back of the queue
++        park_line("a chat left the pair");
++    }
++    void decode_batch(qz_req * const * rs, int n) override {
++        qz_batch_ops<stream> ops;
++        ops.enter = [this](stream & b, int) { return enter_stream(b); };
++        ops.room = [this](stream & b) { return room_for(b); };
++        ops.round = [this](std::vector<stream *> & L) { round_of(L); };
++        ops.leave = [this](stream & b) { leave_stream(b); };
++        ops.swap = [](int, int) {};       // the places stay, only the driver's list moves
++        ops.restore = [this] { engine.timer.arm(0); };
++        ops.tag = [] { return std::string("two chats"); };
++        std::vector<stream> B;
++        qz_batch_run<stream>(this, rs, n, B, ops, [this] { return aborted.load() != 0; });
++        at[0] = at[1] = nullptr;
++    }
+diff --git a/quartz/arch/nemochonk/qz_names.h b/quartz/arch/nemochonk/qz_names.h
+index c7276d0..de5f0a7 100644
+--- a/quartz/arch/nemochonk/qz_names.h
++++ b/quartz/arch/nemochonk/qz_names.h
+@@ -11,7 +11,7 @@ inline constexpr const char *known[]={
+     "QZ_TP2_DHEAD","QZ_TP2_EXPERTS","QZ_TP2_EXTRA_ROWS","QZ_TP2_FALTUNG","QZ_TP2_FORCE","QZ_TP2_REFERENZ","QZ_TP2_RUNDEN","QZ_TP2_DICHT32","QZ_TP2_FREE_F16","QZ_TP2_FRUEH","QZ_TP2_GRAPH_DENSE",
+     "QZ_TP2_GRAPH_SPARSE","QZ_TP2_HAELFTEN","QZ_TP2_HASH","QZ_TP2_INDEX4","QZ_TP2_KERNTEST","QZ_TP2_KETTE",
+     "QZ_TP2_KURZ","QZ_TP2_LOSS","QZ_TP2_MIXER","QZ_TP2_MTP","QZ_TP2_MTPLOG","QZ_TP2_NACHSCHLAG",
+-    "QZ_TP2_NEBENHER","QZ_TP2_PAARUP","QZ_TP2_PAKET","QZ_TP2_PF_PROF","QZ_TP2_POST","QZ_TP2_POST2",
++    "QZ_TP2_NEBENHER","QZ_TP2_PAARUP","QZ_TP2_PAIR","QZ_TP2_PAKET","QZ_TP2_PF_PROF","QZ_TP2_POST","QZ_TP2_POST2",
+     "QZ_TP2_PROFILE","QZ_TP2_PRUEF8","QZ_TP2_Q4","QZ_TP2_Q8_READ","QZ_TP2_RAM","QZ_TP2_ROUTER_STATS","QZ_TP2_RUECKGABE",
+     "QZ_TP2_SAMPLE","QZ_TP2_SCHICHTEN","QZ_TP2_SCORE","QZ_TP2_SDMA","QZ_TP2_SHARED","QZ_TP2_SIEVE","QZ_TP2_SPLIT",
+     "QZ_TP2_SPLIT_DENSE","QZ_TP2_STAND","QZ_TP2_STUECK","QZ_TP2_SUMMEN72","QZ_TP2_TILE_STATS","QZ_TP2_TRIAL",
+diff --git a/quartz/core/batch.h b/quartz/core/batch.h
+index 5dadaef..3df1bc0 100644
+--- a/quartz/core/batch.h
++++ b/quartz/core/batch.h
+@@ -170,6 +170,10 @@ void qz_batch_run(qz_ctx * c, qz_req * const * rs, int n, std::vector<S> & B, co
+     for (int pass = 0; pass < 2; pass++)
+         for (int k = 0; k < n; k++)
+             if ((rs[k]->slice > 0 && !rs[k]->emitted.empty()) == (pass == 0)) order.push_back(k);
++    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {   // of two prompts the shorter one first
++        const auto rows = [&](int k) { return rs[k]->slice > 0 && !rs[k]->emitted.empty() ? 0 : rs[k]->n_prompt; };
++        return rows(a) < rows(b);
++    });
+     for (int k : order) {
+         S & b = B[k];
+         qz_req & r = *rs[k];
+diff --git a/quartz/core/chat_park.h b/quartz/core/chat_park.h
+new file mode 100644
+index 0000000..a2f7363
+--- /dev/null
++++ b/quartz/core/chat_park.h
+@@ -0,0 +1,428 @@
++// Parked conversations: what the cards hold of a conversation, kept in pinned host memory while
++// another one uses the cards. For an arch whose K/V is one positional arena per card: row r of the
++// sequence is at live + r * bytes, so the kernels and the recorded graphs never see a swap.
++//
++// A conversation is its keys (tokens), its K/V rows and a few snapshots of the recurrent state
++// (core/prefix_cache.h). enter() runs before a prompt looks for its snapshot: it saves the
++// conversation on the cards when the prompt leaves it, and brings a parked one back when that
++// spares more rows than the cards already have. Every copy is queued on the cards' compute
++// streams, so it stays in order with the kernels around it. Engine thread only.
++//
++// An arch that decodes two conversations in one step has a second place on the cards: other rows of the
++// same arena and its own recurrent state. Prompts are always read in the first place (add_second, moved,
++// leave_second).
++#pragma once
++
++#include "core/prefix_cache.h"
++
++#include <array>
++#include <cstring>
++#include <memory>
++#include <utility>
++
++struct qz_span {
++    void * live[QZ_NC_MAX] = {};   // per card: row 0
++    size_t row = 0;                // bytes per row
++};
++
++class qz_park {
++public:
++    static constexpr int SEG  = 2048;   // rows per host block
++    static constexpr int GAIN = 256;    // rows a swap must spare, and the least worth keeping
++    static constexpr size_t SNAPS = 4;  // snapshots a parked conversation keeps at most
++    static constexpr int TAIL = 64;     // new rows at most when a request only goes on with the last answer
++
++    unsigned long saves = 0, loads = 0, evicted = 0;
++    unsigned long long rows_out = 0, rows_in = 0;
++
++    bool on() const { return budget > 0; }
++
++    // alive(id): whether that stopped request will still resume
++    void init(qz_pcache * cache, const std::vector<qz_span> & s, size_t bytes, std::function<bool(int)> alive_fn) {
++        pc = cache; spans = s; alive = std::move(alive_fn);
++        size_t row = 0, snap = 0;
++        for (auto & x : spans) { at.push_back(row * SEG); row += x.row; }
++        for (auto & b : pc->blobs) snap += b.bytes;
++        block = row * SEG;
++        snap_bytes = snap;
++        budget = block ? bytes : 0;
++    }
++
++    // The second place: its cache (blobs on its own state, three slots are enough) and its row 0.
++    void add_second(qz_pcache * cache, int row) { other.pc = cache; other.first = row; }
++    // The arch has copied the conversation of the first place (pc's keys) to the second, which was free. What
++    // the first still holds of it serves a prompt that begins alike; it is not saved from there.
++    void moved() {
++        qz_pcache & to = *other.pc;
++        to.drop();
++        const int rows = (int) pc->keys.size();
++        size_t n = 0;
++        for (int want : {deepest(pc->slots, rows, rows + 1), held_prompt})
++            for (auto & s : pc->slots)
++                if (want > 0 && s.pos == want && n < to.slots.size()) { std::swap(s, to.slots[n++]); break; }
++        to.keys = pc->keys;
++        release(std::move(other.res));
++        other.res = std::move(res);
++        other.held_prompt = held_prompt;
++        other.held_req = 0;
++        pc->keys.resize(deepest(pc->slots, rows, rows + 1));
++        lent = true;
++        held_prompt = held_req = 0;
++    }
++    // The second place's conversation (its cache holds keys and a snapshot at their end) goes to host memory.
++    // req: the stopped request that resumes it, 0: none.
++    void leave_second(int req) {
++        flip();
++        const bool worth = req || (int) pc->keys.size() >= GAIN;
++        const bool ok = worth && save(req, 0, nullptr);
++        if (ok) lossy = false;
++        else if (req) lossy = true;
++        lost();
++        pc->drop();
++        flip();
++    }
++    void lost_second() { flip(); lost(); pc->drop(); flip(); }
++    // The second place's conversation goes on alone in the first, whose own has ended: call saves_first(),
++    // then copy the rows and the state on the cards, then back(). No host memory is needed for it.
++    void saves_first() {
++        if (!lent && (int) pc->keys.size() >= GAIN) (void) save(0, 0, nullptr);
++        lost();
++        pc->drop();
++    }
++    void back(int req) {
++        size_t n = 0;
++        for (auto & s : other.pc->slots) if (s.pos > 0) std::swap(s, pc->slots[n++]);
++        pc->keys = other.pc->keys;
++        res = std::move(other.res);
++        held_prompt = other.held_prompt;
++        held_req = req;
++        other.held_prompt = other.held_req = 0;
++        other.pc->drop();
++    }
++
++    // Before prompt k (n tokens, request req) looks for a snapshot in the prefix cache.
++    void enter(const std::vector<uint64_t> & k, int n, int req) {
++        if (!on()) return;
++        const int held = (int) pc->keys.size();
++        const int same = common(pc->keys, k, n);
++        // Thinking that reached its limit is closed by a second request: all rows of the first and a few
++        // tokens. The next question goes on from the first one's prompt, so that one stays the prompt.
++        const auto prompt_of = [n](int all, int in_common, int prompt) { return in_common == all && n - all <= TAIL ? prompt : 0; };
++        first_prompt = 0;
++        const int here = deepest(pc->slots, same, n);
++        const bool waits = held_req && held_req != req && alive(held_req);
++        // A stopped request goes on exactly where it was, in its own rows: the same text read in other
++        // pieces (by another conversation) rounds differently.
++        if (req && held_req == req && here) { first_prompt = held_prompt; held_req = 0; return; }
++        chat * best = nullptr;
++        int deep = here;
++        for (auto & c : chats) if (req && c->req == req) {
++            const int d = deepest(c->snaps, common(c->keys, k, n), n);
++            if (d) { best = c.get(); deep = d; }
++        }
++        if (!best) for (auto & c : chats) {
++            const int d = deepest(c->snaps, common(c->keys, k, n), n);
++            if (d - deep >= GAIN) { best = c.get(); deep = d; }
++        }
++        // The same conversation goes on when the prompt contains the last one whole: the rows after
++        // it are an answer the client may have shortened.
++        const bool goes_on = same >= std::min(held_prompt, held);
++        if (!best && goes_on && !waits) { first_prompt = prompt_of(held, same, held_prompt); held_req = 0; return; }
++        if (held && !lent && (waits || held - here >= GAIN)) {
++            bool ok = save(waits ? held_req : 0, best ? 0 : same, best);
++            if (!ok && waits && best && best->req != req) {
++                // No space for both: the stopped request keeps its rows. This prompt goes on from its
++                // own copy if it has stopped before, else it is read again.
++                best = nullptr;
++                for (auto & c : chats) if (c->req == req) best = c.get();
++                if (best) deep = deepest(best->snaps, common(best->keys, k, n), n);
++                ok = save(held_req, best ? 0 : same, best);
++            }
++            if (ok) lossy = false;
++            else if (waits) lossy = true;
++        }
++        release(std::move(res));
++        held_req = 0;
++        if (best && deep) {
++            const int in_common = common(best->keys, k, n);
++            first_prompt = req && best->req == req ? best->prompt : prompt_of((int) best->keys.size(), in_common, best->prompt);
++            load(*best, in_common, deep, req);
++        }
++    }
++    // The prompt resumes at row from. Rows before it are as they were. prompt: its rows without what the
++    // request itself has written before a pause.
++    void started(int from, int prompt) {
++        if (res) res->clean = std::min(res->clean, from);
++        held_prompt = first_prompt ? std::min(first_prompt, prompt) : prompt;
++        first_prompt = 0;
++        lent = false;
++    }
++    void stopped(int req) { held_req = req; }            // the conversation on the cards belongs to a request that resumes
++    void lost() { release(std::move(res)); held_req = 0; held_prompt = 0; lent = false; }   // the cards hold nothing usable
++
++    // Whether the conversation on the cards could be saved at this length without touching one that a
++    // stopped request needs. After a stopped request has lost its rows (the system had less memory
++    // than the budget) nobody stops until a conversation could be saved again: two long prompts
++    // would else read their first chunk forever.
++    bool room(int rows) const {
++        if (lossy) return false;
++        size_t need = cost(rows);
++        for (auto & c : chats) if (c->req && alive(c->req)) need += cost((int) c->keys.size());
++        return need <= budget;
++    }
++    // Drops every parked conversation with a key the caller declares void.
++    void forget(const std::function<bool(uint64_t)> & gone) {
++        for (size_t i = chats.size(); i-- > 0;)
++            if (std::any_of(chats[i]->keys.begin(), chats[i]->keys.end(), gone)) drop(i);
++    }
++    size_t parked() const { return chats.size(); }
++    // Host memory: the blocks, and every snapshot buffer beyond the prefix cache's own.
++    size_t bytes() const {
++        size_t n = spare_snap.size() + (res ? res->snaps.size() : 0);
++        for (auto & c : chats) n += c->snaps.size();
++        return made * block + n * set();
++    }
++
++    // After the cards are idle.
++    void close() {
++        lost();
++        release(std::move(other.res));
++        while (!chats.empty()) drop(chats.size() - 1);
++        for (void * p : spare) (void) hipHostFree(p);
++        spare.clear();
++        for (auto & s : spare_snap) free_set(s);
++        spare_snap.clear();
++        made = 0; budget = 0;
++    }
++
++private:
++    struct chat {
++        std::vector<uint64_t> keys;
++        std::vector<qz_pcache::slot> snaps;
++        std::vector<void *> seg[QZ_NC_MAX];
++        int prompt = 0;          // rows of its last prompt
++        int clean = 0;           // while it is on the cards: rows before this equal the host copy
++        int req = 0;             // the stopped request that will resume it
++        unsigned long use = 0;
++    };
++    using host_set = std::array<std::vector<void *>, QZ_NC_MAX>;
++
++    qz_pcache * pc = nullptr;
++    std::vector<qz_span> spans;
++    std::vector<size_t> at;                       // each span's offset in a block
++    std::function<bool(int)> alive;
++    std::vector<std::unique_ptr<chat>> chats;     // parked
++    std::unique_ptr<chat> res;                    // host copy of the one on the cards, if it has one
++    int held_prompt = 0, held_req = 0;
++    int first_prompt = 0;                         // from enter() to started(): the prompt this request goes on with
++    int first = 0;                                // the place's row 0 in the arena
++    struct place { qz_pcache * pc = nullptr; std::unique_ptr<chat> res; int held_prompt = 0, held_req = 0, first = 0; } other;
++    bool lent = false;                            // the first place's rows belong to a conversation that has moved
++    std::vector<void *> spare;                    // blocks, pinned for every card
++    std::vector<host_set> spare_snap;
++    size_t block = 0, snap_bytes = 0, budget = 0;   // block, snap_bytes: per card
++    size_t made = 0;                              // blocks allocated
++    bool lossy = false;
++    unsigned long clock = 0;
++
++    void flip() {
++        std::swap(pc, other.pc); std::swap(res, other.res); std::swap(first, other.first);
++        std::swap(held_prompt, other.held_prompt); std::swap(held_req, other.held_req);
++    }
++    static void chk(hipError_t e) {
++        if (e != hipSuccess) { fprintf(stderr, "parked chats: HIP error %s\n", hipGetErrorString(e)); exit(1); }
++    }
++    static int common(const std::vector<uint64_t> & a, const std::vector<uint64_t> & k, int n) {
++        int i = 0;
++        while (i < (int) a.size() && i < n && a[i] == k[i]) ++i;
++        return i;
++    }
++    static int deepest(const std::vector<qz_pcache::slot> & s, int same, int n) {
++        int p = 0;
++        for (auto & x : s) if (x.pos > p && x.pos <= same && x.pos < n) p = x.pos;
++        return p;
++    }
++    static int blocks(int rows) { return (rows + SEG - 1) / SEG; }
++    size_t set() const { return pc->ncard * snap_bytes; }
++    size_t cost(int rows) const { return (size_t) pc->ncard * blocks(rows) * block + SNAPS * set(); }
++
++    // rows [a, b) between the cards and a conversation's blocks
++    void copy(chat & c, int a, int b, bool out) {
++        for (int i = 0; i < pc->ncard; ++i) {
++            chk(hipSetDevice(qz_dev_of(i)));
++            for (size_t j = 0; j < spans.size(); ++j)
++                for (int r = a; r < b;) {
++                    const int end = std::min(b, (r / SEG + 1) * SEG);
++                    const size_t w = spans[j].row;
++                    char * host = (char *) c.seg[i][r / SEG] + at[j] + (size_t) (r % SEG) * w;
++                    char * card = (char *) spans[j].live[i] + (size_t) (first + r) * w;
++                    chk(out ? hipMemcpyAsync(host, card, (size_t) (end - r) * w, hipMemcpyDeviceToHost, pc->st[i])
++                            : hipMemcpyAsync(card, host, (size_t) (end - r) * w, hipMemcpyHostToDevice, pc->st[i]));
++                    r = end;
++                }
++        }
++        chk(hipSetDevice(qz_dev_of(0)));
++        (out ? rows_out : rows_in) += b - a;
++    }
++
++    // The least recently used conversation no stopped request needs. False: none left.
++    bool evict(const chat * keep) {
++        size_t old = chats.size();
++        for (size_t i = 0; i < chats.size(); ++i)
++            if (chats[i].get() != keep && !(chats[i]->req && alive(chats[i]->req)) &&
++                (old == chats.size() || chats[i]->use < chats[old]->use)) old = i;
++        if (old == chats.size()) return false;
++        drop(old);
++        ++evicted;
++        return true;
++    }
++    void drop(size_t i) { auto c = std::move(chats[i]); chats.erase(chats.begin() + i); release(std::move(c)); }
++    void release(std::unique_ptr<chat> c) {
++        if (!c) return;
++        for (int i = 0; i < pc->ncard; ++i) for (void * p : c->seg[i]) spare.push_back(p);
++        for (auto & s : c->snaps) keep_host(s);
++    }
++    void keep_host(qz_pcache::slot & s) {
++        if (s.host[0].empty()) return;
++        host_set h;
++        for (int i = 0; i < QZ_NC_MAX; ++i) h[i] = std::exchange(s.host[i], {});
++        spare_snap.push_back(std::move(h));
++        s.pos = -1;
++    }
++    static void free_set(host_set & h) { for (auto & l : h) { for (void * p : l) (void) hipHostFree(p); l.clear(); } }
++    // Buffers for one snapshot into spare_snap. False: the system has no more pinned memory.
++    bool make_set() {
++        host_set h;
++        for (int i = 0; i < pc->ncard; ++i)
++            for (auto & b : pc->blobs) {
++                void * p = nullptr;
++                if (hipHostMalloc(&p, b.bytes, hipHostMallocPortable) != hipSuccess) { free_set(h); return false; }
++                h[i].push_back(p);
++            }
++        spare_snap.push_back(std::move(h));
++        return true;
++    }
++    void take_set(qz_pcache::slot & s) {
++        for (int i = 0; i < QZ_NC_MAX; ++i) s.host[i] = std::move(spare_snap.back()[i]);
++        spare_snap.pop_back();
++    }
++    // What nobody uses goes back to the system.
++    bool shrink() {
++        if (spare_snap.size() <= SNAPS && spare.empty()) return false;
++        while (spare_snap.size() > SNAPS) { free_set(spare_snap.back()); spare_snap.pop_back(); }
++        for (void * p : spare) (void) hipHostFree(p);
++        made -= spare.size();
++        spare.clear();
++        return true;
++    }
++    // Blocks for c up to rows, and buffers for its snapshots, within the budget. False: no space.
++    bool grow(chat & c, int rows, const chat * keep) {
++        const auto over = [&](size_t more) {
++            return bytes() + more + (SNAPS - std::min(SNAPS, spare_snap.size())) * set() > budget;
++        };
++        for (int i = 0; i < pc->ncard; ++i)
++            while ((int) c.seg[i].size() < blocks(rows)) {
++                void * p = nullptr;
++                if (!spare.empty()) { p = spare.back(); spare.pop_back(); }
++                else if (over(block)) { if (shrink() || evict(keep)) continue; return false; }
++                else if (hipHostMalloc(&p, block, hipHostMallocPortable) == hipSuccess) ++made;
++                else if (evict(keep)) continue;
++                else return false;
++                c.seg[i].push_back(p);
++            }
++        while (spare_snap.size() < SNAPS)
++            if (!(over(0) ? shrink() || evict(keep) : make_set() || evict(keep))) return false;
++        return true;
++    }
++    static void twin(const qz_pcache::slot & from, qz_pcache::slot & to, const std::vector<qz_blob> & b, int ncard) {
++        for (int i = 0; i < ncard; ++i) for (size_t j = 0; j < b.size(); ++j) memcpy(to.host[i][j], from.host[i][j], b[j].bytes);
++        to.pos = from.pos; to.use = from.use; to.owner = from.owner;
++    }
++
++    // The conversation on the cards into host memory. shared: the next prompt goes on from a snapshot
++    // up to this row, so those stay in the prefix cache as well.
++    bool save(int req, int shared, const chat * keep) {
++        (void) pc->settle();   // no older copy runs on either card: blocks change between them, snapshots are read here
++        const int rows = (int) pc->keys.size();
++        std::unique_ptr<chat> c = std::move(res);
++        if (!c)   // an older copy of the same conversation makes way
++            for (size_t i = 0; i < chats.size(); ++i) {
++                chat & o = *chats[i];
++                if (&o == keep || (o.req && alive(o.req)) ||
++                    common(o.keys, pc->keys, rows) < std::min(o.prompt, (int) o.keys.size())) continue;
++                c = std::move(chats[i]);
++                chats.erase(chats.begin() + i);
++                c->clean = 0;
++                break;
++            }
++        if (!c) c = std::make_unique<chat>();
++        for (auto & s : c->snaps) keep_host(s);
++        c->snaps.clear();
++        if (!grow(*c, rows, keep)) {
++            if (c->clean) res = std::move(c);   // its rows so far stay good for a second try
++            else release(std::move(c));
++            return false;
++        }
++        // The row before clean as well: a drafter's row r needs token r + 1, so its last one was not final.
++        copy(*c, std::max(0, std::min(c->clean, rows) - 1), rows, true);
++        for (int i = 0; i < pc->ncard; ++i)
++            while ((int) c->seg[i].size() > blocks(rows)) { spare.push_back(c->seg[i].back()); c->seg[i].pop_back(); }
++
++        // Four snapshots: the newest, the last prompt's end, the last before it and the first.
++        std::vector<qz_pcache::slot *> pick;
++        auto want = [&](auto better) {
++            qz_pcache::slot * b = nullptr;
++            for (auto & s : pc->slots) if (s.pos > 0 && s.pos <= rows && better(s, b)) b = &s;
++            if (b && std::find(pick.begin(), pick.end(), b) == pick.end()) pick.push_back(b);
++        };
++        using S = qz_pcache::slot;
++        want([&](const S & s, const S * b) { return !b || s.pos > b->pos; });
++        want([&](const S & s, const S *) { return s.pos == held_prompt; });
++        want([&](const S & s, const S * b) { return s.pos < held_prompt && (!b || s.pos > b->pos); });
++        want([&](const S & s, const S * b) { return !b || s.pos < b->pos; });
++        for (S * s : pick) {
++            c->snaps.emplace_back();
++            S & t = c->snaps.back();
++            take_set(t);
++            if (s->pos <= shared) twin(*s, t, pc->blobs, pc->ncard);
++            else { std::swap(t, *s); s->pos = -1; }
++        }
++        c->keys = pc->keys;
++        c->prompt = held_prompt;
++        c->req = req;
++        c->use = ++clock;
++        chats.push_back(std::move(c));
++        ++saves;
++        return true;
++    }
++
++    // Conversation c up to row p, where one of its snapshots sits. It moves to the cards when the
++    // prompt continues it; a prompt that only shares its beginning leaves it parked.
++    void load(chat & c, int same, int p, int req) {
++        const bool moves = c.req && alive(c.req) ? c.req == req : same >= std::min(c.prompt, (int) c.keys.size());
++        if (!moves) {
++            while (spare_snap.empty() && !(bytes() + set() <= budget && make_set()))
++                if (!evict(&c)) return;   // no memory for the twin: the prompt is read again
++            (void) pc->settle();
++        }
++        copy(c, 0, p, false);
++        pc->forget_all();
++        pc->keys.assign(c.keys.begin(), c.keys.begin() + p);
++        size_t to = 0;
++        for (auto & s : c.snaps) {
++            if (s.pos > p || (!moves && s.pos != p)) continue;
++            qz_pcache::slot & t = pc->slots[to++];
++            if (moves) { std::swap(s, t); s.pos = -1; continue; }
++            if (t.host[0].empty()) take_set(t);
++            twin(s, t, pc->blobs, pc->ncard);
++            break;
++        }
++        ++loads;
++        if (!moves) { c.use = ++clock; return; }
++        for (size_t i = 0; i < chats.size(); ++i) if (chats[i].get() == &c) { res = std::move(chats[i]); chats.erase(chats.begin() + i); break; }
++        for (auto & s : res->snaps) keep_host(s);
++        res->snaps.clear();
++        res->clean = p;
++        res->req = 0;
++    }
++};
+diff --git a/quartz/core/sched.h b/quartz/core/sched.h
+index 0c784ef..fd03c57 100644
+--- a/quartz/core/sched.h
++++ b/quartz/core/sched.h
+@@ -28,6 +28,7 @@
+ #include <deque>
+ #include <functional>
+ #include <map>
++#include <utility>
+ #include <memory>
+ #include <mutex>
+ #include <string>
+@@ -137,6 +138,17 @@ struct qz_sched {
+         return req->id;
+     }
+ 
++    // Turns (engine thread, core/chat_park.h): an arch that can put a conversation aside ends a
++    // generate with stop 5 when others wait and its turn is over, and sets turn first: the
++    // continuation then goes to the back of the queue instead of the front.
++    bool turn = false;
++    bool others() { std::lock_guard<std::mutex> lk(mu); return !queue.empty(); }
++    bool resumes(int id) {          // a stopped request that has not ended or been aborted since
++        std::lock_guard<std::mutex> lk(mu);
++        auto it = live.find(id);
++        return it != live.end() && it->second->state != qz_req::DONE && !it->second->abort;
++    }
++
+     // blocks until the request is done: the generate's rc, *out as generate filled it.
+     // Each id is waited once; an unknown or already-waited one returns -1 with stop -1.
+     int wait(int id, qz_stats * out) {
+@@ -180,6 +192,9 @@ struct qz_sched {
+         std::lock_guard<std::mutex> lk(mu);
+         for (const auto & r : queue) { r->abort = 1; finish_locked(r, 0, 2); }
+         queue.clear();
++        if (cur) cur->abort = 1;   // it may have stopped for a turn already: no continuation
++        for (const auto & b : curb) b->abort = 1;
++        closed = true;                                      // a request that comes now is not this batch's
+         if ((cur || !curb.empty()) && abort_ctx) abort_ctx();
+     }
+ 
+@@ -284,6 +299,7 @@ private:
+     };
+ 
+     std::mutex mu;                          // the queue, the requests' state, fns
++    bool closed = false;                    // the running batch was aborted as a whole: nobody joins it (mu)
+     std::condition_variable work_cv;        // the engine thread's sleep
+     std::deque<std::shared_ptr<qz_req>> queue;   // FIFO, QUEUED requests
+     std::map<int, std::shared_ptr<qz_req>> live; // every submitted one, until waited
+@@ -380,7 +396,8 @@ private:
+                     r->smp.seed = r->seed0 + 0x9E3779B9u * (uint32_t) r->slice;
+                 r->state = qz_req::QUEUED;
+                 r->t_yield = std::chrono::steady_clock::now();
+-                queue.push_front(r);   // it was running: it keeps its place, ahead of the queue
++                if (std::exchange(turn, false)) queue.push_back(r);   // its turn is over: the others first
++                else queue.push_front(r);   // it was running: it keeps its place, ahead of the queue
+                 if (slog) {
+                     qz_stamp(stderr);
+                     fprintf(stderr, "qz_sched: yield id %d slice %d pos %d emitted %d (%d this slice, %.2f tok/rnd)\n",
+@@ -438,7 +455,7 @@ public:
+     std::vector<qz_req *> take_joiners(int room) {
+         std::vector<qz_req *> out;
+         std::lock_guard<std::mutex> lk(mu);
+-        if (!batch_on || room <= 0) return out;
++        if (!batch_on || closed || room <= 0) return out;
+         while (!queue.empty() && (int) out.size() < room && batchable_req(*queue.front())) {   // FIFO
+             const std::shared_ptr<qz_req> b = queue.front();
+             queue.pop_front();
+@@ -490,6 +507,7 @@ private:
+                     if (batch.size() < 2)   // not enough: back in their places, the head runs solo
+                         for (int i = (int) batch.size() - 1; i >= 0; i--) { queue.push_front(batch[i]); batch.pop_back(); }
+                     if (batch.size() >= 2) {
++                        closed = false;
+                         for (const auto & b : batch) {
+                             b->state = qz_req::RUNNING;     // under mu: abort_id trusts this
+                             curb.push_back(b);
+@@ -559,6 +577,7 @@ private:
+                 r->ew_sched = this;
+                 r->cb = &qz_sched::ew_cb;
+                 r->user = r.get();
++                turn = false;
+                 rc = generate(*r);
+                 r->cb = r->cb0;
+                 r->user = r->user0;
+diff --git a/tests/README.md b/tests/README.md
+index 9cc92ca..c2495cd 100644
+--- a/tests/README.md
++++ b/tests/README.md
+@@ -22,6 +22,13 @@ nothing beyond the standard library.
+     node    tests/node/sse_node_test.mjs      # the page's stream parser, on byte streams cut at hostile boundaries
+     node    tests/node/monitor_node_test.mjs  # the monitor's shaping functions, on recorded and synthetic answers
+ 
++    cd tests/park && g++ -std=c++20 -O2 -fsanitize=address,undefined -I. -I../../quartz park_test.cpp -o /tmp/park_test && /tmp/park_test
++                                            # parked conversations (core/chat_park.h) with a toy engine, no HIP needed
++    cd tests/park && g++ -std=c++20 -O2 -pthread -I. -I../../quartz sched_test.cpp -o /tmp/sched_test && /tmp/sched_test
++                                            # the request queue with a stub engine: turns and aborts
++    cd tests/park && g++ -std=c++20 -O2 -pthread -fsanitize=address,undefined -I. -I../../quartz pair_test.cpp -o /tmp/pair_test && /tmp/pair_test
++                                            # two chats in one step: queue, driver and parking around a toy engine
++
+ Node 18+ is the only extra requirement. `tests/recorded/` carries real answers —
+ `/stats` from a 2× MI50 gfx906 box and two recorded SSE streams — so the readers
+ and parsers are judged on bytes a real engine produced and not only on shapes we
+diff --git a/tests/park/core/devices.h b/tests/park/core/devices.h
+new file mode 100644
+index 0000000..dbd6bc2
+--- /dev/null
++++ b/tests/park/core/devices.h
+@@ -0,0 +1,7 @@
++#pragma once
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <vector>
++inline constexpr int QZ_NC_MAX = 4;
++inline int qz_dev_of(int c) { return c; }
+diff --git a/tests/park/hip/hip_runtime.h b/tests/park/hip/hip_runtime.h
+new file mode 100644
+index 0000000..8a28cac
+--- /dev/null
++++ b/tests/park/hip/hip_runtime.h
+@@ -0,0 +1,35 @@
++// Host stand-in for the few HIP calls of core/prefix_cache.h and core/chat_park.h: "cards" are host memory.
++// A copy runs when its stream is waited for, not before: each card keeps its own order, the two run apart.
++#pragma once
++#include <cstdlib>
++#include <cstring>
++#include <cstddef>
++#include <deque>
++#include <map>
++#include <vector>
++typedef int hipError_t; typedef void * hipStream_t; typedef void * hipEvent_t;
++enum { hipSuccess = 0, hipErrorNotReady = 600, hipErrorInvalidValue = 1 };
++enum { hipMemcpyDeviceToHost, hipMemcpyHostToDevice, hipMemcpyDeviceToDevice };
++enum { hipHostMallocPortable = 1, hipHostMallocMapped = 2, hipHostMallocDefault = 0 };
++enum hipDeviceAttribute_t { hipDeviceAttributeMultiprocessorCount };
++struct hipDeviceProp_t { char name[256]; };
++extern size_t host_now, host_most, copied;
++extern std::map<void *, size_t> host_map;
++inline hipError_t hipSetDevice(int) { return 0; }
++struct host_copy { void * d; const void * s; size_t n; };
++extern std::deque<host_copy> host_queue[4];
++extern int host_fail;        // percent of the allocations that fail
++extern size_t host_early;    // buffers freed while a copy still used them
++inline int host_card(hipStream_t s) { return (int) (size_t) s; }
++inline void host_run(int c) { for (auto & x : host_queue[c]) { memcpy(x.d, x.s, x.n); copied += x.n; } host_queue[c].clear(); }
++inline hipError_t hipGetDeviceCount(int * n) { *n = 2; return 0; }
++inline hipError_t hipDeviceGetAttribute(int * n, hipDeviceAttribute_t, int) { *n = 60; return 0; }
++inline hipError_t hipStreamQuery(hipStream_t s) { return host_queue[host_card(s)].empty() ? hipSuccess : hipErrorNotReady; }
++inline hipError_t hipStreamSynchronize(hipStream_t s) { host_run(host_card(s)); return 0; }
++inline hipError_t hipMemcpyAsync(void * d, const void * s, size_t n, int, hipStream_t st) { host_queue[host_card(st)].push_back({d, s, n}); return 0; }
++inline hipError_t hipHostMalloc(void ** p, size_t n, unsigned) { if (host_fail && rand() % 100 < host_fail) return 2; *p = malloc(n); memset(*p, 0x5a, n); host_map[*p] = n; host_now += n; if (host_now > host_most) host_most = host_now; return 0; }
++inline hipError_t hipHostFree(void * p) {
++    const char * a = (const char *) p, * e = a + host_map.at(p);
++    for (auto & q : host_queue) for (auto & x : q) if (((char *) x.d >= a && (char *) x.d < e) || ((char *) x.s >= a && (char *) x.s < e)) ++host_early;
++    host_now -= host_map.at(p); host_map.erase(p); free(p); return 0; }
++inline const char * hipGetErrorString(hipError_t) { return "?"; }
+diff --git a/tests/park/mem.h b/tests/park/mem.h
+new file mode 100644
+index 0000000..b630cf4
+--- /dev/null
++++ b/tests/park/mem.h
+@@ -0,0 +1,3 @@
++#pragma once
++#include <cstdio>
++static inline void qz_stamp(FILE *) {}
+diff --git a/tests/park/pair_test.cpp b/tests/park/pair_test.cpp
+new file mode 100644
+index 0000000..fd698d6
+--- /dev/null
++++ b/tests/park/pair_test.cpp
+@@ -0,0 +1,309 @@
++// Two chats in one step without cards: the real queue (core/sched.h), driver (core/batch.h), parking
++// (core/chat_park.h) and nc_two_chats.h around a toy engine whose rows, states and tokens are a function of
++// the text. Clients come and go at random, some abort, some hang up, some ask for exclusive work; every
++// answer has to be the one a cold run gives, and what the cards hold is compared with a cold run's rows.
++//   g++ -std=c++20 -O2 -pthread -fsanitize=address,undefined -I. -I../../quartz pair_test.cpp -o pair_test && ./pair_test
++#include <hip/hip_runtime.h>
++#include "arch.h"
++#include "core/batch.h"
++#include "core/chat_park.h"
++#include <random>
++#include <set>
++
++size_t host_now, host_most, copied, host_early;
++int host_fail;
++std::map<void *, size_t> host_map;
++std::deque<host_copy> host_queue[4];
++
++struct qz_sampling { uint32_t seed = 0; };
++struct qz_sampler {
++    const qz_sampling * smp = nullptr;
++    bool keyed = false;
++    int64_t key0 = 0;
++    int ncard = 0;
++    uint64_t row[2] = {};
++    int sample_row(int t) { return (int) ((row[t] ^ (smp->seed * 2654435761ull + (uint64_t) (key0 + t) * 40503ull)) % 5000) + 10; }
++};
++static bool qz_sampling_from_c(const qz_sampling_c * c, qz_sampling & s) { s.seed = c->seed; return true; }
++namespace nc { struct nc_error {}; struct watchdog { void arm(int) {} struct scope { scope(watchdog &, int) {} }; }; }
++
++static constexpr int HALF = 3000, CAP = 2 * HALF, STEP = 256, CARDS = 2, VOCAB = 6000;
++static const size_t W[3] = {40, 24, 16};
++static uint64_t mix(uint64_t x) { x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull; x ^= x >> 27; x *= 0x94d049bb133111ebull; return x ^ (x >> 31); }
++struct state { uint64_t h[8]; uint64_t way; };      // way: the pieces its prompt was read in, which the cards' rounding depends on
++static std::atomic<long> errors{0}, pair_steps{0}, single_steps{0}, moves{0}, backs{0}, checks{0}, resumed{0}, exact{0}, followed{0}, near{0};
++#define BAD(...) do { if (errors++ < 12) printf(__VA_ARGS__); } while (0)
++
++struct toy {
++    struct { int n_vocab = VOCAB; int n_embd = 1; } hp;
++    std::vector<char> kv[CARDS][3];
++    state live[CARDS][2]{};
++    uint64_t last[CARDS][2]{};
++    nc::watchdog timer;
++    qz_sampler sam;
++    int region_rows = HALF, pos_cur = 0, steps = 0;
++    toy() { for (auto & c : kv) for (int j = 0; j < 3; ++j) c[j].assign(CAP * W[j], 0); }
++    static void row(char * d, size_t w, uint64_t tok, int r, int c, int j) {
++        for (size_t i = 0; i < w; ++i) d[i] = (char) (mix(tok * 1315423911u + r * 7919u + c * 104729u + j * 31u + i / 8) >> (8 * (i % 8)));
++    }
++    static void step_state(state & s, uint64_t & x, uint64_t tok, int c) { for (int i = 0; i < 8; ++i) s.h[i] = mix(s.h[i] + tok * (i + 3) + c); x = s.h[7] ^ tok; }
++    static uint64_t logits(const state * a, const uint64_t * x) { return mix(a[0].h[0] ^ a[1].h[3] ^ x[1]); }
++    static int pick(uint64_t l) { return (int) (l % 5000) + 10; }
++    uint64_t head(int g) const { state s[2] = {live[0][g], live[1][g]}; uint64_t x[2] = {last[0][g], last[1][g]}; return logits(s, x); }
++    void forward(uint64_t tok, int r, int g) {
++        if (r >= (g ? HALF : CAP) || r < 0) { BAD("row %d outside region %d\n", r, g); return; }
++        const int at = g * HALF;
++        for (int c = 0; c < CARDS; ++c) {
++            host_run(c);
++            for (int j = 0; j < 2; ++j) row(&kv[c][j][(at + r) * W[j]], W[j], tok, r, c, j);
++            if (r) row(&kv[c][2][(at + r - 1) * W[2]], W[2], tok, r - 1, c, 2);
++            memset(&kv[c][2][(at + r) * W[2]], 0x77, W[2]);
++            step_state(live[c][g], last[c][g], tok, c);
++        }
++    }
++    void reset() { for (int c = 0; c < CARDS; ++c) { host_run(c); live[c][0] = state{}; last[c][0] = 0; } }
++    void to_second(int rows) {
++        ++moves;
++        if (rows > HALF) BAD("%d rows do not fit\n", rows);
++        for (int c = 0; c < CARDS; ++c) {
++            for (int j = 0; j < 3; ++j) hipMemcpyAsync(&kv[c][j][HALF * W[j]], &kv[c][j][0], rows * W[j], hipMemcpyDeviceToDevice, (hipStream_t) (size_t) c);
++            host_run(c);
++            live[c][1] = live[c][0]; last[c][1] = last[c][0];
++        }
++    }
++    void to_first(int rows) {
++        ++backs;
++        for (int c = 0; c < CARDS; ++c) {
++            for (int j = 0; j < 3; ++j) hipMemcpyAsync(&kv[c][j][0], &kv[c][j][HALF * W[j]], rows * W[j], hipMemcpyDeviceToDevice, (hipStream_t) (size_t) c);
++            host_run(c);
++            live[c][0] = live[c][1]; last[c][0] = last[c][1];
++        }
++        pos_cur = rows;
++    }
++    void run_rows(int n, const int * region, const int * pos, const int32_t * in, int32_t * out) {
++        (n == 2 ? pair_steps : single_steps)++;
++        if (n == 2 && (region[0] != 0 || region[1] != 1)) BAD("regions %d %d\n", region[0], region[1]);
++        for (int i = 0; i < n; ++i) { forward(in[i], pos[i], region[i]); sam.row[i] = head(region[i]); out[i] = pick(sam.row[i]); }
++    }
++    bool sound(const std::vector<uint64_t> & k, int g) const {
++        ++checks;
++        state s[CARDS]{}; uint64_t x[CARDS]{}; char d[64];
++        for (int c = 0; c < CARDS; ++c) for (int r = 0; r < (int) k.size(); ++r) {
++            for (int j = 0; j < 3; ++j) { if (j == 2 && r + 1 == (int) k.size()) continue; row(d, W[j], k[r + (j == 2)], r, c, j); if (memcmp(d, &kv[c][j][(g * HALF + r) * W[j]], W[j])) { BAD("region %d row %d of %zu span %d differs\n", g, r, k.size(), j); return false; } }
++            step_state(s[c], x[c], k[r], c);
++        }
++        for (int c = 0; c < CARDS; ++c) if (memcmp(s[c].h, live[c][g].h, sizeof s[c].h) || x[c] != last[c][g]) { BAD("state of region %d differs at %zu\n", g, k.size()); return false; }
++        return true;
++    }
++};
++
++struct nc_ctx : qz_ctx {
++    toy engine;
++    qz_pcache prefix;
++    qz_park park;
++    qz_pcache second;
++    int turn_ms = 2;
++    std::atomic<bool> broken{false};
++    std::atomic<int> aborted{0};
++    bool roomy = false;                    // memory for every conversation
++    std::map<int, int> reached, asked;     // rows read of a request; rows its conversation had when it was asked
++    std::map<int, uint64_t> ways;          // and in which pieces
++    bool supports_yield() const override { return park.on() && turn_ms > 0; }
++    bool keyed_sampling() const override { return true; }
++    void park_line(const char *) const {}
++    void info(qz_model_info *) const override {}
++    int max_ctx() const override { return CAP; }
++    void abort() override { aborted.store(1); }
++    void clear_abort() override { aborted.store(0); }
++#include "arch/nemochonk/nc_two_chats.h"
++
++    nc_ctx(size_t bytes, int turn) : turn_ms(turn) {
++        std::vector<qz_span> s(3);
++        qz_blob a{}, b{}, a2{}, b2{};
++        a.bytes = a2.bytes = sizeof(state); b.bytes = b2.bytes = 8;
++        hipStream_t st[QZ_NC_MAX] = {(hipStream_t) 0, (hipStream_t) 1};
++        for (int c = 0; c < CARDS; ++c) {
++            for (int j = 0; j < 3; ++j) { s[j].live[c] = engine.kv[c][j].data(); s[j].row = W[j]; }
++            a.live[c] = &engine.live[c][0]; b.live[c] = &engine.last[c][0]; a2.live[c] = &engine.live[c][1]; b2.live[c] = &engine.last[c][1];
++        }
++        prefix.init({a, b}, 16, st, CARDS);
++        second.init({a2, b2}, 3, st, CARDS);
++        park.init(&prefix, s, bytes, [this](int id) { return sched.resumes(id); });
++        park.add_second(&second, HALF);
++    }
++    ~nc_ctx() override {
++        sched.stop();
++        (void) prefix.settle(); park.close();
++        for (auto * p : {&prefix, &second}) for (auto & x : p->slots) for (auto & h : x.host) for (void * q : h) hipHostFree(q);
++    }
++    // nc_model.cpp's generate in small
++    int generate(const int32_t * prompt, int n_prompt, const int *, int, int max_new, const int32_t * stop, int n_stop,
++                 qz_emit_cb cb, void * user, qz_stats * out, const qz_sampling_c * smp) override {
++        qz_stats st{};
++        st.n_prompt = n_prompt; st.req_id = req_id;
++        auto finish = [&](int why) { st.stop = why; if (out) *out = st; return why == -1 ? -1 : 0; };
++        qz_sampling chain;
++        if (smp) (void) qz_sampling_from_c(smp, chain);
++        engine.sam.smp = smp ? &chain : nullptr;
++        struct off { qz_sampler & s; ~off() { s.smp = nullptr; } } off{engine.sam};
++        auto choose = [&](int at) { engine.sam.row[0] = engine.head(0); engine.sam.key0 = at; return engine.sam.smp ? engine.sam.sample_row(0) : toy::pick(engine.sam.row[0]); };
++        auto is_stop = [&](int32_t t) { for (int i = 0; i < n_stop; ++i) if (stop[i] == t) return true; return false; };
++        const auto t0 = std::chrono::steady_clock::now();
++        std::vector<uint64_t> pkeys(prompt, prompt + n_prompt);
++        const bool turns = !cap && supports_yield() && max_new > 0;
++        auto rest = [&](int rows) {
++            if (!turns) return false;
++            if (yield_flag.load()) return true;
++            if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < turn_ms) return false;
++            return sched.turn = sched.others() && park.room(rows);
++        };
++        park.enter(pkeys, n_prompt, req_id);
++        int from = 0, common = 0;
++        while (common < (int) prefix.keys.size() && common < n_prompt && prefix.keys[common] == pkeys[common]) ++common;
++        qz_pcache::slot * best = nullptr;
++        for (auto & s : prefix.slots) if (s.pos > 0 && s.pos <= common && s.pos < n_prompt && (!best || s.pos > best->pos)) best = &s;
++        if (best) { from = best->pos; prefix.forget_past(from); prefix.restore(*best); st.n_cached = from; }
++        else { engine.reset(); prefix.forget_all(); }
++        park.started(from, n_prompt - req_emitted);
++        if (roomy && req_slice > 0) {     // a stopped request goes on at its row, or at the chunk it had read
++            ++resumed;
++            exact += from == (req_emitted ? n_prompt - 1 : reached[req_id]);
++        }
++        if (roomy && req_slice == 0 && asked.count(req_id)) { ++followed; const int lost = asked[req_id] - from; near += lost < 2 * qz_park::GAIN;   // smaller swaps are not worth it
++            if (lost >= 2 * qz_park::GAIN && getenv("PAIR_LOST")) printf("request %d read %d of %d rows again, %lu dropped so far, %.0f %% of the budget\n", req_id, lost, asked[req_id], park.evicted, 100.0 * park.bytes() / (80000.0 * CARDS * (W[0] + W[1] + W[2]))); }
++        for (int p0 = from, m; p0 < n_prompt; p0 += m) {
++            if (aborted.load() || (enter_abort && enter_abort->load())) { prefix.drop(); park.lost(); return finish(2); }
++            m = std::min(STEP - p0 % STEP, n_prompt - p0);
++            const bool last = p0 + m == n_prompt;
++            for (int r = p0; r < p0 + m; ++r) engine.forward(prompt[r], r, 0);
++            for (int c = 0; c < CARDS; ++c) {
++                uint64_t & way = engine.live[c][0].way;
++                if (roomy && p0 == from && from && req_slice > 0 && way != ways[req_id]) BAD("request %d goes on from row %d of another conversation\n", req_id, from);
++                if (m > 1) way = mix(way + (uint64_t) p0 * 8192 + m);
++            }
++            ways[req_id] = engine.live[0][0].way;
++            if (!last) prefix.take(p0 + m);
++            reached[req_id] = p0 + m;
++            if (!last && rest(p0 + m)) { prefix.keys.assign(pkeys.begin(), pkeys.begin() + p0 + m); park.stopped(req_id); return finish(5); }
++            if (!last && cap) {
++                prefix.keys.assign(pkeys.begin(), pkeys.begin() + p0 + m);
++                if (!between_chunks(t0, p0 + m)) { park.stopped(req_id); return finish(5); }
++            }
++        }
++        prefix.keys = pkeys;
++        prefix.take(n_prompt);
++        engine.sound(pkeys, 0);
++        int32_t tok = choose(n_prompt);
++        if (cap) { cap->read = true; cap->token = tok; return finish(5); }
++        int why = 0, pos = n_prompt;
++        ++st.decode_tok;
++        if (is_stop(tok)) why = 1;
++        else { ++st.n_gen; if (cb && !cb(user, &tok, 1)) why = 3; }
++        while (why == 0 && st.n_gen < max_new) {
++            if (aborted.load()) { why = 2; break; }
++            if (rest(pos)) { why = 5; break; }
++            engine.forward(tok, pos, 0); prefix.keys.push_back(tok); ++pos;
++            tok = choose(pos);
++            ++st.decode_tok; ++st.decode_cycles;
++            if (is_stop(tok)) { why = 1; break; }
++            ++st.n_gen;
++            if (cb && !cb(user, &tok, 1)) why = 3;
++        }
++        if (why == 2) { prefix.drop(); park.lost(); return finish(2); }
++        if (pos > n_prompt) prefix.take(pos);
++        if (why == 5) park.stopped(req_id);
++        return finish(why);
++    }
++};
++
++struct client { std::vector<int32_t> got; int hang = 1 << 30; };
++static bool on_tokens(void * u, const int32_t * t, int n) { auto & c = *(client *) u; c.got.insert(c.got.end(), t, t + n); if (c.got.size() % 64 == 0) std::this_thread::sleep_for(std::chrono::microseconds(50)); return (int) c.got.size() < c.hang; }
++
++int main(int argc, char ** argv) {
++    const int rounds = argc > 1 ? atoi(argv[1]) : 12;
++    long requests = 0, aborts = 0, hangs = 0, cached = 0;
++    unsigned long saves = 0, loads = 0;
++    for (int seed = 1; seed <= rounds; ++seed) {
++        const size_t row = CARDS * (W[0] + W[1] + W[2]);
++        std::mt19937 g0(seed);
++        host_fail = seed % 4 == 3 ? 30 : 0;
++        host_most = 0;
++        {
++            const int fail = host_fail;
++            host_fail = 0;
++            nc_ctx E((size_t) (seed % 3 ? 80 : 14) * 1000 * row, seed % 5 == 4 ? 1000 : 1 + seed % 4);
++            host_fail = fail;
++            E.roomy = !fail && seed % 3;
++            std::vector<int32_t> system[2];
++            for (auto & s : system) { s.resize(g0() % 900); for (auto & t : s) t = 1 + g0() % 5900; }
++            std::vector<std::thread> threads;
++            std::mutex count, gate;
++            std::atomic<int> begun{0}, ended{0};      // calls of abort_all
++            for (int w = 0; w < 5; ++w) threads.emplace_back([&, w] {
++                std::mt19937 g(seed * 100 + w);
++                auto R = [&](int a, int b) { return (int) (a + g() % (unsigned) (b - a + 1)); };
++                std::vector<int32_t> text = system[R(0, 1)];
++                size_t kept = 0;
++                for (int q = 0; q < 14; ++q) {
++                    for (int i = R(1, R(0, 3) ? 200 : 1500); i-- > 0;) text.push_back(R(1, 5900));
++                    if (text.size() > 2600) { text = system[R(0, 1)]; text.push_back(R(1, 5900)); if (R(0, 3) == 0) text.resize(R(2900, 3400), 7); kept = 0; }
++                    const int before = q && text.size() > kept ? kept : 0;
++                    client c;
++                    if (R(0, 9) == 0) c.hang = R(1, 300);
++                    const int32_t stops[2] = {R(10, 5009), R(10, 5009)};
++                    qz_sampling_c smp{};
++                    smp.seed = (uint32_t) g();
++                    qz_req_c r{};
++                    r.prompt = text.data(); r.n_prompt = (int) text.size(); r.max_new = R(0, 11) ? R(1, 700) : 1; r.stop = stops; r.n_stop = 2;
++                    r.smp = R(0, 1) ? &smp : nullptr; r.cb = on_tokens; r.user = &c;
++                    int id;
++                    int calls = begun.load();
++                    bool during = calls != ended.load();
++                    const bool after = R(0, 19) == 0;         // sent right behind an abort of all, between two steps
++                    {   // before the engine sees it
++                        std::lock_guard<std::mutex> l(gate);
++                        E.sched.exclusive([&] {
++                            if (after) { ++begun; E.sched.abort_all(); ++ended; calls = begun; during = calls != ended.load(); }
++                            id = E.sched.submit(r);
++                            if (before) E.asked[id] = before;
++                        });
++                    }
++                    const bool ab = R(0, 8) == 0;
++                    if (R(0, 24) == 0) { std::this_thread::sleep_for(std::chrono::microseconds(R(0, 3000))); ++begun; E.sched.abort_all(); ++ended; }
++                    if (ab) { std::this_thread::sleep_for(std::chrono::microseconds(R(0, 6000))); E.sched.abort_id(id); }
++                    else if (R(0, 9) == 0) E.sched.exclusive([] {});
++                    qz_stats st{};
++                    const int rc = E.sched.wait(id, &st);
++                    // the answer of an engine that serves nobody else
++                    state s[CARDS]{}; uint64_t x[CARDS]{};
++                    qz_sampler sm; qz_sampling ch{smp.seed};
++                    for (int k = 0; k < CARDS; ++k) for (auto t : text) toy::step_state(s[k], x[k], t, k);
++                    std::vector<int32_t> want;
++                    int why = 0;
++                    for (int at = (int) text.size(); (int) want.size() < r.max_new; ++at) {
++                        sm.smp = &ch; sm.key0 = at; sm.row[0] = toy::logits(s, x);
++                        const int t = r.smp ? sm.sample_row(0) : toy::pick(sm.row[0]);
++                        if (t == stops[0] || t == stops[1]) { why = 1; break; }
++                        want.push_back(t);
++                        if ((int) want.size() >= c.hang) { why = 3; break; }
++                        for (int k = 0; k < CARDS; ++k) toy::step_state(s[k], x[k], t, k);
++                    }
++                    const bool cut = st.stop == 2 && (ab || during || begun != calls);   // only who was there may be cut
++                    if (rc || (!cut && (st.stop != why || c.got.size() != want.size())) || c.got.size() > want.size() ||
++                        !std::equal(c.got.begin(), c.got.end(), want.begin()) || (!cut && st.n_gen != (int) want.size()))
++                        BAD("seed %d client %d question %d: rc %d stop %d (want %d), %zu tokens (want %zu), n_gen %d\n", seed, w, q, rc, st.stop, why, c.got.size(), want.size(), st.n_gen);
++                    { std::lock_guard<std::mutex> l(count); ++requests; aborts += cut; hangs += why == 3; cached += st.n_cached > 0; }
++                    text.insert(text.end(), c.got.begin(), c.got.end());
++                    kept = cut || c.got.empty() ? 0 : (int) text.size() - 1;   // these rows are on the cards or parked
++                }
++            });
++            for (auto & t : threads) t.join();
++            E.sched.exclusive([&] { if (E.park.bytes() > (size_t) (seed % 3 ? 80 : 14) * 1000 * row) BAD("seed %d: over budget\n", seed); });
++            saves += E.park.saves; loads += E.park.loads;
++        }
++        if (host_now) BAD("seed %d leaves %zu bytes\n", seed, host_now);
++    }
++    printf("%ld requests, %ld aborted, %ld hung up, %ld from a snapshot, %ld steps for two, %ld for one beside a prompt, %ld moves, %ld back, %lu saves, %lu loads, %ld states compared, %ld of %ld went on exactly, %ld of %ld follow-ups kept their conversation, %zu blocks freed early, %ld errors\n",
++           requests, aborts, hangs, cached, pair_steps.load(), single_steps.load(), moves.load(), backs.load(), saves, loads, checks.load(), exact.load(), resumed.load(), near.load(), followed.load(), host_early, errors.load());
++    return errors || host_early || exact != resumed || near * 50 < followed * 49;   // a chat of few rows of its own may be dropped
++}
+diff --git a/tests/park/park_test.cpp b/tests/park/park_test.cpp
+new file mode 100644
+index 0000000..8277ad1
+--- /dev/null
++++ b/tests/park/park_test.cpp
+@@ -0,0 +1,277 @@
++// core/chat_park.h without cards: a toy engine whose K/V rows and recurrent state are a function of the
++// tokens, so every row that comes back from the host can be compared with the one a cold run writes.
++// Random conversations (shared system prompts, follow-ups that drop part of an answer, regenerated
++// answers), taken in turns, with stops, aborts, a budget too small for all of them and, in every
++// third round, a system that refuses memory. Span 2 is written one row late, like a drafter's.
++//   g++ -std=c++20 -O2 -fsanitize=address,undefined -I. -I../../quartz park_test.cpp -o park_test && ./park_test
++#include "core/chat_park.h"
++#include <deque>
++#include <random>
++#include <set>
++
++size_t host_now, host_most, copied;
++std::map<void *, size_t> host_map;
++std::deque<host_copy> host_queue[4];
++int host_fail;
++size_t host_early;
++
++static constexpr int CAP = 12000, STEP = 512, CARDS = 2;
++static const size_t W[3] = {40, 24, 16};
++struct state { uint64_t h[8]; };
++static uint64_t mix(uint64_t x) { x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull; x ^= x >> 27; x *= 0x94d049bb133111ebull; return x ^ (x >> 31); }
++
++struct engine {
++    std::vector<char> kv[CARDS][3];
++    state live[CARDS]{};
++    uint64_t second[CARDS]{};
++    std::vector<char> bulk[CARDS];      // makes a snapshot as heavy as some rows
++    qz_pcache prefix;
++    qz_park park;
++    std::set<int> waiting;
++    engine(size_t bytes) : budget(bytes) {
++        std::vector<qz_span> s(3);
++        for (int c = 0; c < CARDS; ++c) for (int j = 0; j < 3; ++j) { kv[c][j].assign(CAP * W[j], 0); s[j].live[c] = kv[c][j].data(); s[j].row = W[j]; }
++        qz_blob a{}, b{}, d{};
++        a.bytes = sizeof(state); b.bytes = 8; d.bytes = 60000;
++        for (int c = 0; c < CARDS; ++c) { a.live[c] = &live[c]; b.live[c] = &second[c]; bulk[c].assign(d.bytes, 1); d.live[c] = bulk[c].data(); }
++        hipStream_t st[QZ_NC_MAX] = {(hipStream_t) 0, (hipStream_t) 1};
++        prefix.init({a, b, d}, 16, st, CARDS);
++        park.init(&prefix, s, bytes, [this](int id) { return waiting.count(id) > 0; });
++    }
++    ~engine() { (void) prefix.settle(); park.close(); for (auto & s : prefix.slots) for (auto & h : s.host) for (void * p : h) hipHostFree(p); }
++    static void row(char * d, size_t w, uint64_t tok, int r, int c, int j) {
++        for (size_t i = 0; i < w; ++i) d[i] = (char) (mix(tok * 1315423911u + r * 7919u + c * 104729u + j * 31u + i / 8) >> (8 * (i % 8)));
++    }
++    static void step_state(state & s, uint64_t & x, uint64_t tok, int c) { for (int i = 0; i < 8; ++i) s.h[i] = mix(s.h[i] + tok * (i + 3) + c); x = s.h[7] ^ tok; }
++    void forward(uint64_t tok, int r) {
++        for (int c = 0; c < CARDS; ++c) {
++            host_run(c);
++            for (int j = 0; j < 2; ++j) row(&kv[c][j][r * W[j]], W[j], tok, r, c, j);
++            if (r) row(&kv[c][2][(r - 1) * W[2]], W[2], tok, r - 1, c, 2);
++            memset(&kv[c][2][r * W[2]], 0x77, W[2]);   // not final before the next token
++            step_state(live[c], second[c], tok, c);
++        }
++    }
++    uint64_t next() const { return mix(live[0].h[0] ^ live[1].h[3] ^ second[1]) % 50000 + 10; }
++    void reset() { for (int c = 0; c < CARDS; ++c) { host_run(c); live[c] = state{}; second[c] = 0; } }
++    bool sound(const std::vector<uint64_t> & k) const {   // everything the cards hold of k is what a cold run writes
++        state s[CARDS]{}; uint64_t x[CARDS]{}; char d[64];
++        for (int c = 0; c < CARDS; ++c) for (int r = 0; r < (int) k.size(); ++r) {
++            for (int j = 0; j < 3; ++j) { if (j == 2 && r + 1 == (int) k.size()) continue; row(d, W[j], k[r + (j == 2)], r, c, j); if (memcmp(d, &kv[c][j][r * W[j]], W[j])) { printf("row %d span %d card %d differs\n", r, j, c); return false; } }
++            step_state(s[c], x[c], k[r], c);
++        }
++        for (int c = 0; c < CARDS; ++c) if (memcmp(&s[c], &live[c], sizeof(state)) || x[c] != second[c]) { printf("state on card %d differs at %zu\n", c, k.size()); return false; }
++        return true;
++    }
++    int cached = 0, fail = 0;
++    size_t budget = 0;
++    bool books() const {   // what the park says it uses is what it uses, and within its budget
++        size_t own = 0;
++        for (auto & s : prefix.slots) for (auto & h : s.host) for (void * p : h) if (p) own += host_map.at(p);
++        if (host_now - own == park.bytes() && park.bytes() <= budget) return true;
++        printf("park says %zu bytes, holds %zu, budget %zu\n", park.bytes(), host_now - own, budget);
++        return false;
++    }
++    // nc_ctx::generate in small. Returns 0 done, 2 aborted, 5 stopped.
++    int generate(const std::vector<uint64_t> & k, int max_new, std::vector<uint64_t> & out, int req, int turn, int abort_at, int written = 0) {
++        const int n = (int) k.size();
++        host_fail = fail;
++        park.enter(k, n, req);
++        host_fail = 0;
++        if (!books()) return -1;
++        int from = 0, common = 0;
++        while (common < (int) prefix.keys.size() && common < n && prefix.keys[common] == k[common]) ++common;
++        qz_pcache::slot * best = nullptr;
++        for (auto & s : prefix.slots) if (s.pos > 0 && s.pos <= common && s.pos < n && (!best || s.pos > best->pos)) best = &s;
++        if (best) { from = best->pos; prefix.forget_past(from); prefix.restore(*best); }
++        else { reset(); prefix.forget_all(); }
++        cached = from;
++        park.started(from, n - written);
++        int done = 0;
++        for (int p = from, m; p < n; p += m) {
++            if (abort_at == 0) { prefix.drop(); park.lost(); return 2; }   // before anything ran on the cards
++            m = std::min(STEP - p % STEP, n - p);
++            for (int r = p; r < p + m; ++r) forward(k[r], r);
++            done += m;
++            if (p + m < n) {
++                prefix.take(p + m);
++                if (abort_at >= 0 && done > abort_at) { prefix.drop(); park.lost(); return 2; }
++                if (done > turn && park.room(p + m)) { prefix.keys.assign(k.begin(), k.begin() + p + m); park.stopped(req); return 5; }
++            }
++        }
++        prefix.keys = k;
++        prefix.take(n);
++        if (!sound(prefix.keys)) return -1;
++        uint64_t tok = next();
++        out.push_back(tok);
++        int pos = n, why = 0;
++        for (int g = 1; g < max_new; ++g) {
++            if (abort_at >= 0 && done > abort_at) { why = 2; break; }
++            if (done > turn && park.room(pos)) { why = 5; break; }
++            forward(tok, pos); prefix.keys.push_back(tok); ++pos; ++done;
++            tok = next();
++            out.push_back(tok);
++        }
++        if (why == 2) { prefix.drop(); park.lost(); return 2; }
++        if (pos > n) prefix.take(pos);
++        if (why == 5) park.stopped(req);
++        return why;
++    }
++};
++
++struct request { int id, chat; std::vector<uint64_t> prompt, out; int left, abort_at; int cut_from = -1, closed = 0; };
++
++int main(int argc, char ** argv) {
++    const int rounds = argc > 1 ? atoi(argv[1]) : 40;
++    size_t bad = 0, total = 0, stops = 0, aborts = 0, exact = 0, resumed = 0, saves = 0, loads = 0, evicted = 0, scarce = 0, scarce_runs = 0, asked = 0, reread = 0;
++    {   // An answer that went on after a pause loses its beginning in the next question, while the cards still
++        // hold it: the rows from there on are new, although the host has a copy of the old ones.
++        const size_t row = CARDS * (W[0] + W[1] + W[2]);
++        engine E(40000 * row);
++        std::vector<uint64_t> a, b, c, out, none;
++        for (int i = 0; i < 700; ++i) { a.push_back(i * 7 + 11); b.push_back(i * 5 + 13); c.push_back(i * 3 + 17); }
++        E.waiting = {1};
++        bad += E.generate(a, 600, out, 1, 200, -1) != 5;
++        bad += E.generate(b, 5, none, 2, 1 << 30, -1) != 0;
++        std::vector<uint64_t> go = a;
++        go.insert(go.end(), out.begin(), out.end());
++        bad += E.generate(go, 300, out, 1, 1 << 30, -1, (int) (go.size() - a.size())) != 0;
++        E.waiting.clear();
++        std::vector<uint64_t> next = a;
++        next.insert(next.end(), out.begin() + 50, out.end());
++        for (int i = 0; i < 90; ++i) next.push_back(i + 21);
++        bad += E.generate(next, 20, none, 3, 1 << 30, -1) != 0;
++        bad += E.cached != 700;
++        bad += E.generate(c, 5, none, 4, 1 << 30, -1) != 0;
++        next.push_back(5);
++        bad += E.generate(next, 5, none, 5, 1 << 30, -1) != 0;
++        bad += E.cached != (int) next.size() - 1;
++        printf("shortened answer: %zu errors, %lu saves, %lu loads\n", bad, E.park.saves, E.park.loads);
++    }
++    for (int parked = 0; parked < 3; ++parked) {   // Thinking that reached its limit: a second request closes it. The next question does
++        // not repeat the thinking and still finds the end of the first prompt, on the cards or parked.
++        engine E(40000 * CARDS * (W[0] + W[1] + W[2]));
++        std::vector<uint64_t> a, b, out, none;
++        for (int i = 0; i < 2900; ++i) a.push_back(i * 7 + 11);
++        for (int i = 0; i < 700; ++i) b.push_back(i * 5 + 13);
++        size_t wrong = E.generate(a, 400, out, 1, 1 << 30, -1) != 0;
++        if (parked == 2) wrong += E.generate(b, 5, none, 9, 1 << 30, -1) != 0;   // somebody else came before the second request
++        std::vector<uint64_t> closed = a;
++        closed.insert(closed.end(), out.begin(), out.end());
++        for (int i = 0; i < 20; ++i) closed.push_back(i + 31);
++        out.clear();
++        wrong += E.generate(closed, 300, out, 2, 1 << 30, -1) != 0;
++        wrong += E.cached < (int) closed.size() - 21;
++        if (parked) { b.push_back(3); wrong += E.generate(b, 5, none, 3, 1 << 30, -1) != 0; }
++        std::vector<uint64_t> next = a;
++        next.insert(next.end(), out.begin(), out.end());
++        next.push_back(77);
++        wrong += E.generate(next, 5, none, 4, 1 << 30, -1) != 0;
++        wrong += E.cached != (int) a.size();
++        printf("closed thinking, %s: %zu errors, %d of %zu rows were still there\n", parked == 2 ? "parked twice" : parked ? "parked" : "on the cards", wrong, E.cached, a.size());
++        bad += wrong;
++    }
++    {   // Two prompts of many chunks, turns shorter than one chunk, and no memory at all: both must end.
++        engine E(80000 * CARDS * (W[0] + W[1] + W[2]));
++        E.fail = 100;
++        std::vector<uint64_t> k[2], out[2];
++        for (int i = 0; i < 5000; ++i) { k[0].push_back(i * 7 + 11); k[1].push_back(i * 5 + 13); }
++        E.waiting = {1, 2};
++        int runs = 0;
++        for (int i = 0; !E.waiting.empty() && runs < 100; i ^= 1)
++            if (E.waiting.count(i + 1)) { ++runs; if (E.generate(k[i], 3, out[i], i + 1, E.waiting.size() > 1 ? 1 : 1 << 30, -1) == 0) E.waiting.erase(i + 1); }
++        bad += !E.waiting.empty();
++        printf("no memory: %d runs, %zu errors\n", runs, bad);
++    }
++    for (int seed = 1; seed <= rounds; ++seed) {
++        std::mt19937 g(seed);
++        auto R = [&](int a, int b) { return (int) (a + g() % (unsigned) (b - a + 1)); };
++        const size_t row = CARDS * (W[0] + W[1] + W[2]);
++        const size_t budget = (size_t) R(6, 40) * 1000 * row;
++        host_most = host_now;
++        {
++            engine E(budget);
++            E.fail = seed % 3 ? 0 : seed % 2 ? 100 : 40;
++            size_t runs = 0;
++            std::vector<std::vector<uint64_t>> system(3);
++            for (auto & s : system) { s.resize(R(0, 1500)); for (auto & t : s) t = R(1, 60000); }
++            struct chat { std::vector<uint64_t> text; int answer = 0, asked = 0; };
++            std::vector<chat> chats(R(2, 9));
++            for (auto & c : chats) c.text = system[R(0, 2)];
++            std::deque<request> queue;
++            std::set<int> busy;
++            int next_id = 1, last = -1;
++            const int turn = R(0, 3) ? R(100, 2500) : 1 << 30;
++            for (int made = 0; made < 60 || !queue.empty();) {
++                while (made < 60 && (int) queue.size() < 3 && (queue.empty() || R(0, 2))) {
++                    const int c = last >= 0 && R(0, 2) == 0 ? last : R(0, (int) chats.size() - 1);   // often the one the cards hold
++                    if (busy.count(c)) break;
++                    chat & x = chats[c];
++                    if (x.answer && R(0, 5) == 0) x.text.resize(x.asked);                       // the same question again
++                    else {
++                        if (x.answer && R(0, 1)) x.text.erase(x.text.begin() + x.asked, x.text.begin() + x.asked + R(0, x.answer));   // the thinking goes
++                        for (int i = R(1, R(0, 4) ? 300 : 3000); i-- > 0;) x.text.push_back(R(1, 60000));
++                    }
++                    if (x.text.size() > 9000) { x.text = system[R(0, 2)]; x.text.push_back(R(1, 60000)); }
++                    x.asked = (int) x.text.size(); x.answer = 0;
++                    queue.push_back({next_id++, c, x.text, {}, R(1, 900), R(0, 9) ? -1 : R(0, 2) ? R(1, 1500) : 0});
++                    busy.insert(c);
++                    ++made;
++                    if (R(0, 7) == 0) queue.push_back({next_id++, -1, x.text, {}, R(1, 900), R(0, 9) ? -1 : 0});   // a second client asks the same
++                }
++                if (queue.empty()) continue;
++                request q = queue.front();
++                queue.pop_front();
++                std::vector<uint64_t> p = q.prompt;
++                p.insert(p.end(), q.out.begin(), q.out.end());
++                if (q.cut_from >= 0) E.waiting.insert(q.id);
++                std::vector<uint64_t> out;
++                E.waiting.erase(q.id);
++                E.waiting.insert(q.id);                                    // alive while it runs and while it waits
++                const int why = E.generate(p, q.left - (int) q.out.size(), out, q.id, queue.empty() ? 1 << 30 : turn, q.abort_at, (int) q.out.size());
++                if (++runs > 2000) { ++bad; printf("seed %d: no progress\n", seed); break; }
++                if (E.fail) ++scarce_runs;
++                ++total; asked += p.size(); reread += p.size() - E.cached;
++                if (why < 0) { ++bad; printf("seed %d request %d\n", seed, q.id); break; }
++                if (q.cut_from >= 0 && !E.fail) { ++resumed; if (E.cached >= q.cut_from) ++exact; }
++                q.out.insert(q.out.end(), out.begin(), out.end());
++                if (why == 5) {
++                    ++stops;
++                    q.cut_from = q.out.empty() ? (int) E.prefix.keys.size() : (int) (q.prompt.size() + q.out.size()) - 1;
++                    if (R(0, 14) == 0) { E.waiting.erase(q.id); ++aborts; }   // its client leaves while it waits
++                    else { queue.push_back(q); continue; }
++                } else E.waiting.erase(q.id);
++                if (why == 2) ++aborts;
++                if (why == 0 && q.chat >= 0 && !q.closed && q.out.size() > 40 && R(0, 5) == 0) {   // thinking at its limit: a second request goes on
++                    q.closed = (int) q.prompt.size();
++                    q.prompt.insert(q.prompt.end(), q.out.begin(), q.out.end());
++                    for (int i = R(1, 40); i-- > 0;) q.prompt.push_back(R(1, 60000));
++                    q.out.clear(); q.cut_from = -1; q.abort_at = -1; q.id = next_id++; q.left = R(1, 400);
++                    queue.push_back(q);
++                    continue;
++                }
++                std::vector<uint64_t> cold = q.prompt;                      // the answer of an engine that never swaps
++                state s[CARDS]{}; uint64_t x[CARDS]{};
++                for (int c = 0; c < CARDS; ++c) for (auto t : cold) engine::step_state(s[c], x[c], t, c);
++                for (size_t i = 0; i < q.out.size(); ++i) {
++                    const uint64_t t = mix(s[0].h[0] ^ s[1].h[3] ^ x[1]) % 50000 + 10;
++                    if (t != q.out[i]) { ++bad; printf("seed %d request %d token %zu differs\n", seed, q.id, i); break; }
++                    for (int c = 0; c < CARDS; ++c) engine::step_state(s[c], x[c], t, c);
++                }
++                if (q.chat < 0) continue;
++                chat & c = chats[last = q.chat];
++                if (q.closed) c.text.insert(c.text.end(), q.prompt.begin() + q.closed, q.prompt.end());
++                c.text.insert(c.text.end(), q.out.begin(), q.out.end());
++                c.answer = (int) c.text.size() - c.asked;
++                busy.erase(q.chat);
++            }
++            saves += E.park.saves; loads += E.park.loads; evicted += E.park.evicted;
++            scarce += E.fail > 0;
++        }
++        if (host_now) { printf("seed %d leaves %zu bytes\n", seed, host_now); ++bad; }
++        host_most = 0;
++    }
++    printf("%zu runs, %zu stops, %zu of %zu went on without reading a row again, %zu aborts, %lu saves, %lu loads, %lu dropped, %zu rounds (%zu runs) short of memory, %.1f %% of the prompt rows read again, freed too early %zu, errors %zu\n",
++           total, stops, exact, resumed, aborts, (unsigned long) saves, (unsigned long) loads, (unsigned long) evicted, scarce, scarce_runs, 100.0 * reread / asked, host_early, bad);
++    return bad || host_early || exact != resumed;
++}
+diff --git a/tests/park/sched_test.cpp b/tests/park/sched_test.cpp
+new file mode 100644
+index 0000000..35d154a
+--- /dev/null
++++ b/tests/park/sched_test.cpp
+@@ -0,0 +1,69 @@
++// The request queue (core/sched.h) with a stub engine: stops for a turn, the order of the others,
++// and aborts that land between a stop and the continuation it leaves.
++//   g++ -std=c++20 -O2 -pthread -fsanitize=address,undefined -I. -I../../quartz sched_test.cpp -o sched_test && ./sched_test
++#include <hip/hip_runtime.h>
++#include "core/sched.h"
++
++size_t host_now, host_most, copied, host_early;
++int host_fail;
++std::map<void *, size_t> host_map;
++std::deque<host_copy> host_queue[4];
++
++int main() {
++    int bad = 0;
++    for (int kind = 0; kind < 4; ++kind) {   // 0 no abort, 1 abort_all and 2 abort_id after the last check, 3 abort_id while it waits
++        qz_sched S;
++        std::atomic<bool> aborted{false};
++        std::atomic<int> runs{0};
++        std::vector<int> order;
++        S.abort_ctx = [&] { aborted = true; };
++        S.clear_abort = [&] { aborted = false; };
++        S.yield_ctx = S.clear_yield_ctx = [] {};
++        S.can_yield_ctx = [] { return true; };
++        S.keyed_ctx = [] { return true; };
++        S.generate = [&](qz_req & r) {
++            order.push_back(r.id);
++            r.st = {};
++            for (int i = 0; i < 10 && r.st.n_gen < r.max_new; ++i) {
++                if (aborted) { r.st.stop = 2; return 0; }
++                const int32_t t = r.n_prompt + r.st.n_gen;
++                if (r.cb) r.cb(r.user, &t, 1);
++                ++r.st.n_gen;
++            }
++            if (r.st.n_gen == r.max_new) return 0;
++            r.st.stop = 5;
++            S.turn = S.others();
++            if (r.id == 1 && ++runs == 2 && kind == 1) S.abort_all();
++            if (r.id == 1 && runs == 2 && kind == 2) S.abort_id(1);
++            if (r.id == 2 && runs == 2 && kind == 3) S.abort_id(1);
++            return 0;
++        };
++        std::mutex gate;
++        gate.lock();
++        std::thread hold([&] { S.exclusive([&] { std::lock_guard<std::mutex> l(gate); }); });
++        int32_t prompt[3] = {0, 1, 2};
++        std::vector<int32_t> got[2];
++        int id[2];
++        for (int i = 0; i < 2; ++i) {
++            qz_req_c q{};
++            q.prompt = prompt; q.n_prompt = 3; q.max_new = 45 + i;
++            q.cb = [](void * u, const int32_t * t, int n) { ((std::vector<int32_t> *) u)->insert(((std::vector<int32_t> *) u)->end(), t, t + n); return true; };
++            q.user = &got[i];
++            id[i] = S.submit(q);
++        }
++        gate.unlock();
++        hold.join();
++        qz_stats st[2]{};
++        for (int i = 0; i < 2; ++i) S.wait(id[i], &st[i]);
++        const size_t want[4][2] = {{45, 46}, {20, 10}, {20, 46}, {20, 46}};
++        bool ok = true;
++        for (int i = 0; i < 2; ++i) {
++            ok = ok && got[i].size() == want[kind][i] && st[i].stop == (want[kind][i] < 45 ? 2 : 0) && st[i].n_gen == (int) got[i].size();
++            for (size_t j = 0; j < got[i].size(); ++j) ok = ok && got[i][j] == (int) j + 3;   // none lost, none twice
++        }
++        if (kind == 0) for (size_t j = 0; j + 1 < order.size(); ++j) ok = ok && order[j] != order[j + 1];
++        printf("case %d: %zu and %zu tokens, stop %d and %d, %s\n", kind, got[0].size(), got[1].size(), st[0].stop, st[1].stop, ok ? "ok" : "WRONG");
++        bad += !ok;
++    }
++    return bad;
++}

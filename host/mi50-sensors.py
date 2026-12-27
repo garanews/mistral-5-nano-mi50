@@ -17,8 +17,7 @@ If the Prometheus file, the CSV or an event cannot be written, the service says 
 Events are a help, not a complete record: messages from before the service started are missing, and a shutdown can
 come before an event is written. The kernel log (journalctl -k) has all of them.
 
-The JSON key "karten" (German for "cards") is kept on purpose: the engine patch reads it when STRATA_GPU_BUSY_FILE
-points to this file.
+The JSON key "karten" is German for "cards". It is kept because other programs of ours read this file.
 
 For tests these can be set from outside: SYS (a copy of /sys), RUN, LOG, PROM, LOCK.
 """

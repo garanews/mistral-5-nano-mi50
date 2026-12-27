@@ -1,0 +1,33 @@
+# The kernels of the two-card engine that got another order of instructions (scripts/reorder-kernels.py), slowest first when we began.
+# name, options for the compiler's last stage, hint (barrier:line). The hints belong to the ROCm build in scripts/get-rocm.sh.
+void pf_gemm<0, 2, true>(signed char const*, float const*, int, char const*, __half const*, int, int, float*, int, int, int, int, unsigned short*, char const*, __half const*, signed char*, float*)	-amdgpu-sched-strategy=iterative-ilp	S0:605
+void nc::k_nc_moe_down_tiled_mxfp4<0, true>(signed char const*, float const*, unsigned char const*, unsigned char const*, int const*, HIP_vector_type<int, 4u> const*, int const*, int const*, float const*, float*, int, int, int, int)	-misched-prera-direction=topdown -enable-post-misched=0	-
+void nc::k_nc_moe_up_tiled_mxfp4_q8<0, true>(signed char const*, float const*, unsigned char const*, unsigned char const*, int const*, HIP_vector_type<int, 4u> const*, int const*, int const*, signed char*, float*, int, int, int, int)	-amdgpu-sched-strategy=iterative-ilp -enable-post-misched=0	-
+void nc::k_nc_gdp_wy_scan16_fast<8>(__half2 const*, __half2 const*, float const*, float const*, float const*, float*, float*, int, int)	-amdgpu-sched-strategy=iterative-ilp	S2:684
+void nc::k_nc_pfmat<8, true>(float const*, __half const*, __half const*, int const*, float*, int, int)	-enable-post-misched=0	G256_4_16_16:947
+void nc::k_nc_q8_inputs<6, 3072, 2>(signed char const*, float const*, nc::Slab, nc::Slab, nc::Slab, nc::Slab, nc::Slab, nc::Slab)	-amdgpu-sched-strategy=max-ilp	G32_4_2_16:395
+void nc::k_nc_q8_rows<1, 3072, false>(signed char const*, float const*, signed char const*, __half const*, float*, int)	-misched-prera-direction=topdown	-
+void nc::tp2::up32<1, false, true>(nano4::Batch, nano4::Experts, float const*, nano4::QBatch)	-misched-cluster=0	M:509
+nc::k_nc_vdown1(signed char const*, float const*, unsigned char const*, unsigned char const*, int const*, float const*, float*)	-amdgpu-sched-strategy=iterative-maxocc	S16:523
+void nc::k_nc_vdown3<13>(signed char const*, float const*, unsigned char const*, unsigned char const*, int const*, float const*, float*, int const*)	-amdgpu-sched-strategy=max-ilp	S128:1274
+void nc::tp2::up_quant<2, true, true>(nano4::Batch, nano4::Experts, float const*, nano4::QBatch)	-amdgpu-sched-strategy=iterative-ilp	S2:570
+void nc::tp2::route_vote<1>(nano4::Batch, float const*, float, bool, bool, float const*, nano4::QBatch, nano4::Plane)	-amdgpu-sched-strategy=max-ilp	G32_1_1_16:898
+nano4::conv_pack(float const*, int, float const*, float const*, float const*, float const*, float*, float*, float*, float*, int, float, int)	-amdgpu-sched-strategy=iterative-minreg	-
+void nano4::state_scan<1>(nano4::Batch, nano4::ScanWeights, nano4::State*, nano4::QBatch, float*, float*)	-misched-prera-direction=topdown	M:487
+void nc::k_nc_pfmat<8, false>(float const*, __half const*, __half const*, int const*, float*, int, int)	-misched-prera-direction=topdown	G256_4_8_16:482
+void nano4::state_scan<2>(nano4::Batch, nano4::ScanWeights, nano4::State*, nano4::QBatch, float*, float*)	-amdgpu-sched-strategy=max-ilp -enable-post-misched=0	-
+void nc::k_nc_vgemv<false>(signed char const*, float const*, signed char const*, __half const*, float*, int, int)	-enable-post-misched=0	G32_8_8_4:512
+void nc::tp2::route_vote<2>(nano4::Batch, float const*, float, bool, bool, float const*, nano4::QBatch, nano4::Plane)	-amdgpu-sched-strategy=iterative-minreg	-
+void nc::k_nc_moe_group_sort<16>(bool, int const*, float const*, int*, int*, int*, float*, HIP_vector_type<int, 4u>*, int, int, int)	-	S128:145
+void pf_gemm<0, 2, false>(signed char const*, float const*, int, char const*, __half const*, int, int, float*, int, int, int, int, unsigned short*, char const*, __half const*, signed char*, float*)	-enable-post-misched=0	G256_4_2_4:1107
+void nc::k_nc_gemm_f32<false, float>(float const*, float const*, float*, int, int, int, float)	-amdgpu-sched-strategy=max-memory-clause	-
+nc::k_nc_moe_slot_reduce(float const*, float*, int, int, int)	-misched-prera-direction=topdown	-
+void nc::k_nc_index_store<3072, 1>(signed char const*, float const*, nc::Slab, nc::KeyStore)	-amdgpu-sched-strategy=max-memory-clause	-
+void nc::k_nc_q8_rows<2, 2048, false>(signed char const*, float const*, signed char const*, __half const*, float*, int)	-amdgpu-sched-strategy=iterative-ilp	-
+void nc::sieve::k_nc_sieve<4>(HIP_vector_type<unsigned int, 4u> const*, float const*, nc::sieve::Input const*, signed char const*, float const*, signed char const*, __half const*, int, float*)	-enable-post-misched=0	-
+void nc::k_nc_index_store<3072, 2>(signed char const*, float const*, nc::Slab, nc::KeyStore)	-amdgpu-sched-strategy=max-memory-clause	-
+nc::k_nc_dsa_reduce4(__half const*, float const*, float*, int, int, int, int)	-amdgpu-sched-strategy=max-ilp	-
+void nc::k_nc_tp2_hc_read_rmsnorm_q8<false>(float const*, float const*, float const*, float*, float const*, float const*, float*, signed char*, float*, int, float, int)	-enable-post-misched=0	-
+void nc::k_nc_argmax64_part<true>(float const*, int, int, HIP_vector_type<float, 2u>*, int const*)	-amdgpu-sched-strategy=iterative-maxocc	-
+nc::k_nc_quant_f16_to_q8(__half const*, signed char*, __half*, int)	-misched-prera-direction=topdown	-
+nc::sieve::k_nc_sieve_input(float const*, nc::sieve::Input*)	-misched-prera-direction=topdown	-

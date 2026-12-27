@@ -8,7 +8,7 @@
 >
 > The kernel change allows **both**. It does not protect you. From now on, **any** program that may use both cards can hang one by reading from the other. So:
 >
-> - do not start the original quartz on two cards. Its two-card path copies from card to card, and we could not rule out a read
+> - do not start the quartz version we began with (pull request 48) on two cards. Its two-card path copies from card to card, and we could not rule out a read
 > - `export FNX_PEER=0` before you start Strata or another split engine that knows this switch
 > - never set `GGML_CUDA_P2P` (llama.cpp), **not even to `0`**: the program only looks whether it exists
 > - never set `FNX_PEER`, `FNX_PF_PEER` or `FNX_PF_RCCL` to `1`
@@ -16,7 +16,7 @@
 > - do not run general "P2P" or "peer bandwidth" tests. Most of them read as well.
 > - these switches only work in programs that know them. **Before you try other GPU software, start the normal kernel.**
 
-**The gain with two cards is about 1 %,** with the same words. With four cards nobody has compared it yet.
+**The gain with two cards is about 1 %,** with the same words. With four cards it was 3 % while writing and 24 % while reading ([both modes](MEASUREMENTS.md#four-cards)), on a machine that had all of this already.
 
 **You need first:** [full bar](FULL-BAR.md), complete, including step 8. Both cards must show `[size=32G]`. With 16 GB visible, the kernel change does nothing.
 

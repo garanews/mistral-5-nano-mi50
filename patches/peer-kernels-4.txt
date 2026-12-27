@@ -2,7 +2,7 @@
 # after scripts/only-stores.py had found no read from another card. Per set of kernels: how many there are, one checksum over
 # all of them, and the checksum of each one that can get an address in another card.
 ## nemochonk-tp4
-### 629 kernels and functions, all together 0c6946b7e1d363cee3fcf64d7e9456f5990a747f0438b5693b554da0fdac71e2
+### 632 kernels and functions, all together ca03c277f985599c79f57702b7e3fa9a8ce657cfe351f73fbda6db09a4cf2470
 00668328cde28a4cc206e39ec9cf129768f01d0b0421825ccfcd1896445c68fc void nano4::route_send<7>(push2::Columns, nano4::Batch, nano4::QBatch, nano4::Matrix, float const*, float, bool, bool)
 009df29ad59fd4c0aa82712420876a620976a29871317e1722f5b3addcc924a1 void nano4::down_side<6, true>(nano4::Batch, nano4::Experts, nano4::QBatch, push2::Columns)
 0266734ef2e185270d635b60d9cc7faf86b372ee94b16127e07646d8ab274f5d void nano4::receive_mix_router<5, true, true>(push4::Final, nano4::Batch, nano4::HC, nano4::NextHC, nano4::QBatch, nano4::Matrix, nano4::Matrix)

@@ -18,12 +18,14 @@ The script looks for free MI50s itself, picks two and prints which ones. To choo
 | Variable | Default | |
 |---|---|---|
 | `CONTEXT` | 196608 | context length in tokens |
+| `CHAT_MEMORY` | a quarter of the free RAM, at most 10 | GiB of system RAM for chats that the cards do not hold right now. `0` turns this off: one request after the other, and a chat is read again when another one was in between |
+| `ANSWER_LIMIT` | 16384 | how long an answer may get, thinking included, when a request names no `max_tokens` |
 | `KERNELS` | standard | `plain` starts the original kernels from the same build. It still guesses one token ahead, only slower |
 | `PORT` | 8096 | |
 | `LISTEN` | 127.0.0.1 | another address opens the server to your network and needs `QZ_API_KEY_FILE`, a file with a key |
 | `TEMPERATURE` | 1.0 | |
-| `THINK_LIMIT` | 8192 | thinking stops after this many tokens and the answer begins. `-1` means no limit, `0` no thinking. Questions with pictures always stop at 1,000. A single request can set its own limit with `reasoning_budget_tokens`. With a limit set, at least a quarter of the longest answer allowed (`max_tokens`) stays for the part after the thinking |
-| `POWER_LIMIT` | 150 | the highest limit in watts that `start.sh` accepts. It does not set the limit. Our cooling and all our tests are for 150 W |
+| `THINK_LIMIT` | 8192 | thinking stops after this many tokens and the answer begins. `-1` means no limit, `0` no thinking. Questions with pictures stop at 1,000. A single request can set its own limit with `reasoning_budget_tokens`, also with pictures. With a limit set, the thinking gets at most three quarters of the longest answer allowed (`max_tokens`), so that something is left for the answer itself |
+| `POWER_LIMIT` | 150 | the highest limit in watts that `start.sh` accepts. It does not set the limit. Our cooling is made for 150 W |
 | `PYTHON` | python3 | another Python for the chat server, for example from a virtual environment. It needs `jinja2` |
 | `THREADS` | 7 | for loading and for pictures |
 

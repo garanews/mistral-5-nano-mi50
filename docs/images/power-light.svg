@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="268" viewBox="0 0 760 268" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Power limit, speed and energy</title>
+<desc id="d">150 W per card: 216 tokens per second, 0.60 Wh for 1,000 tokens; 125 W per card: 202 tokens per second, 0.55 Wh for 1,000 tokens; 110 W per card: 189 tokens per second, 0.52 Wh for 1,000 tokens; 100 W per card: 176 tokens per second, 0.51 Wh for 1,000 tokens</desc>
+<rect x=".5" y=".5" width="759" height="267" rx="12" fill="#ffffff" stroke="#d1d9e0"/>
+<text x="24" y="36" font-size="21" font-weight="600" text-anchor="start" fill="#191919">What a lower power limit costs and saves</text>
+<text x="24" y="60" font-size="15" font-weight="400" text-anchor="start" fill="#666666">30 everyday questions, limit for each of the two cards, energy of the whole computer at the wall</text>
+<text x="92" y="96" font-size="15" font-weight="600" text-anchor="start" fill="#191919">Tokens per second</text>
+<path d="M92.0,108h246.0a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-246.0z" fill="#2a78d6"/>
+<text x="350" y="123" font-size="15" font-weight="600" text-anchor="start" fill="#191919">216</text>
+<text x="80" y="123" font-size="15" font-weight="400" text-anchor="end" fill="#666666">150 W</text>
+<path d="M92.0,144h229.8a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-229.8z" fill="#9ec5f4"/>
+<text x="334" y="159" font-size="15" font-weight="600" text-anchor="start" fill="#191919">202</text>
+<text x="80" y="159" font-size="15" font-weight="400" text-anchor="end" fill="#666666">125 W</text>
+<path d="M92.0,180h214.8a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-214.8z" fill="#9ec5f4"/>
+<text x="319" y="195" font-size="15" font-weight="600" text-anchor="start" fill="#191919">189</text>
+<text x="80" y="195" font-size="15" font-weight="400" text-anchor="end" fill="#666666">110 W</text>
+<path d="M92.0,216h199.7a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-199.7z" fill="#9ec5f4"/>
+<text x="304" y="231" font-size="15" font-weight="600" text-anchor="start" fill="#191919">176</text>
+<text x="80" y="231" font-size="15" font-weight="400" text-anchor="end" fill="#666666">100 W</text>
+<text x="430" y="96" font-size="15" font-weight="600" text-anchor="start" fill="#191919">Energy for 1,000 tokens</text>
+<path d="M430.0,108h226.0a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-226.0z" fill="#2a78d6"/>
+<text x="668" y="123" font-size="15" font-weight="600" text-anchor="start" fill="#191919">0.60 Wh</text>
+<path d="M430.0,144h206.8a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-206.8z" fill="#9ec5f4"/>
+<text x="649" y="159" font-size="15" font-weight="600" text-anchor="start" fill="#191919">0.55 Wh</text>
+<path d="M430.0,180h195.3a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-195.3z" fill="#9ec5f4"/>
+<text x="637" y="195" font-size="15" font-weight="600" text-anchor="start" fill="#191919">0.52 Wh</text>
+<path d="M430.0,216h191.5a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-191.5z" fill="#9ec5f4"/>
+<text x="634" y="231" font-size="15" font-weight="600" text-anchor="start" fill="#191919">0.51 Wh</text>
+</svg>

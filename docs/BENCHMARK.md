@@ -34,9 +34,9 @@ Mistral's model card lists the precision of this model as 4 bit (MXFP4). The exp
 
 ## Speed during the benchmark
 
-With randomness the build wrote **181 tokens per second** on average over the 2.8 million tokens of the three tests with low thinking: 190 on programming, 181 on IFBench and 158 after the long texts. That is less than the 209 of our everyday questions without randomness, among other things because the fast search for the most likely token was off with randomness. [That has changed since](MEASUREMENTS.md#with-randomness), so expect more speed now. The tasks are also different ones. Reading the long texts ran at 2,201 tokens per second.
+With randomness the build wrote **181 tokens per second** on average over the 2.8 million tokens of the three tests with low thinking: 190 on programming, 181 on IFBench and 158 after the long texts. That is less than the 209 the same build reached on our everyday questions without randomness, among other things because the fast search for the most likely token was off with randomness. [That has changed since](MEASUREMENTS.md#with-randomness), so expect more speed now. The tasks are also different ones. Reading the long texts ran at 2,201 tokens per second.
 
-GPQA: 174 tokens per second in the first two passes, 2.4 million tokens. Its answers are longer, up to 49,453 tokens, and the longer the answer, the slower the writing. Nearly all of the other two passes ran at a limit of 110 W per card instead of 150, for less heat and power at night. The last pass, all of it at 110 W, wrote 158 tokens per second.
+GPQA: 174 tokens per second in the first two passes, 2.4 million tokens, counting only the time for writing. Its answers are longer, up to 49,453 tokens, and the longer the answer, the slower the writing. Nearly all of the other two passes ran at a limit of 110 W per card instead of 150, for less heat and power at night. The last pass, all of it at 110 W, wrote 157 tokens per second.
 
 ## Repeat it
 
@@ -47,7 +47,7 @@ The scripts, the answers (for GPQA only the results) and the calculation of the 
 - Two MI50 at 150 W each (GPQA: 110 W from question 17 of the third pass on), mode `safe`, through the chat server, one request at a time.
 - **Without a coding tool such as [Mistral Vibe](https://github.com/mistralai/mistral-vibe).** One question, one answer: the model could not run its own code, see the error and try again. That is on purpose. We wanted to test the model on this build, not a tool around it, and HumanEval+ and IFBench are usually run this way, so the values can be compared. With such a tool the programming score would probably be higher.
 - Thinking level `low`, for GPQA `high`. Temperature 1.0, top-p 1.0, min-p 0.005, as Mistral recommends. The engine only keeps the 64 most likely tokens to choose from (top-k 64). Seeds 101, 102 and 103, for GPQA 201 to 204.
-- At most 16,384 tokens of thinking and 24,576 per answer. The limit for thinking took effect in 15 of 1,572 answers. For GPQA we asked for 61,440 and 65,536, but the server always keeps a quarter of the whole for the part after the thinking. So the real limit for thinking was 49,152. It took effect in 25 of 792 answers, on 8 of the 198 questions.
+- At most 16,384 tokens of thinking and 24,576 per answer. The limit for thinking took effect in 15 of 1,572 answers. For GPQA we asked for 61,440 and 65,536, but the server lets the thinking use at most three quarters of the whole. So the real limit for thinking was 49,152. It took effect in 25 of 792 answers, on 8 of the 198 questions.
 - GPQA Diamond: all 198 questions, the prompt of OpenAI's simple-evals, the order of the four choices drawn anew for each pass. The last "Answer: X" counts.
 - HumanEval+: the prompt "Please provide a self-contained Python script that solves the following problem in a markdown code block:", scored with EvalPlus. A task counts if it passes the original and the additional tests.
 - IFBench: the 300 single-turn prompts, scored with the official code, loose mode.

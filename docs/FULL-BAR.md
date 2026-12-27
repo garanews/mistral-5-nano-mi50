@@ -1,6 +1,6 @@
 # Direct writes, step 1: all 32 GB visible over PCIe (VBIOS, BIOS, boot options)
 
-> **You have two cards? Then you do not need this page.** The [guide](GUIDE.md) should give you almost the same speed without flashing anything: 1 % less on our cards, [probably about 4 % less](MEASUREMENTS.md#two-ways-between-the-cards) on unmodified ones, which we do not have. This page is for people who want to try four cards, or other programs that need the full window. The steps were done on Felix's machine with two cards.
+> **You have two cards? Then you do not need this page.** The [guide](GUIDE.md) should give you almost the same speed without flashing anything: 1 % less on our cards, [probably about 4 % less](MEASUREMENTS.md#two-ways-between-the-cards) on unmodified ones, which we do not have. This page shows how we did it on Felix's machine, one board with two cards. We have no tested steps for a board with four. With four cards too, try mode `safe` first.
 >
 > **Four cards do not fit on our board:** its CPU has only 16 lanes. So the steps below show how it went with two cards on this one board. Oktay's machine with four cards is a server board with other processors. What it needed is not written down here yet.
 
@@ -9,7 +9,7 @@
 > - **A failed or unsuitable flash can make a card unusable for good.**
 > - **If a card no longer responds after a flash, we have no tested way to save it.** The only way left would be an external programmer clipped to the flash chip. We have never done that.
 > - A wrong boot option can make your disks disappear until the next reboot.
-> - With two cards, this page and the [next one](KERNEL-P2P.md) together should make our engine about 4 % faster than on unmodified cards ([how we know](MEASUREMENTS.md#two-ways-between-the-cards)). With four cards nobody has measured yet whether they are needed.
+> - With two cards, this page and the [next one](KERNEL-P2P.md) together should make our engine about 4 % faster than on unmodified cards ([how we know](MEASUREMENTS.md#two-ways-between-the-cards)). With four cards the direct way wrote 3 % and read 24 % faster on Oktay's machine. Nobody has tried four unmodified cards yet.
 > - Have your way back ready **before** you flash: the original ROM of **each** card, on another machine, with its checksum.
 >
 > You do this at your own risk. If you are not sure, stay with the [guide](GUIDE.md).
@@ -24,7 +24,7 @@ Our way there has three pieces, and their order matters:
 2. **Above 4G Decoding off in the BIOS.** Our board hangs before the boot menu when this setting is **on** and a card has version -111.
 3. **Two boot options.** With that setting off, the BIOS gives the cards no addresses, so Linux has to do it: `pci=nocrs,realloc iommu=pt`.
 
-**The safe order is: first test 2 and 3 with the old firmware, then flash one card, check it, then flash the second.** If the test with the old firmware fails, you have lost nothing.
+**The order that risks the least: first test 2 and 3 with the old firmware, then flash one card, check it, then flash the second.** If the test with the old firmware fails, you have lost nothing.
 
 **Our board:** ASUS PRIME Z270-A, BIOS 1302, i7-7700, 64 GB RAM, classic BIOS boot (CSM on) with GRUB, Proxmox with kernel 7.0.14-31. Other boards may behave differently. Some may work with -111 and Above 4G Decoding on. We cannot tell you which.
 
@@ -53,7 +53,7 @@ Expected:
 ## Step 1. Get ready
 
 - The engine from the guide (mode `safe`) runs without errors.
-- **Each card has passed the test for wrong results** from [guide, step 13](GUIDE.md#13-test-each-card-for-wrong-results). Do not flash a card that already computes wrong. The two-hour test is not in this repository yet, and all our own runs of it came after flashing. If you want to be sure, wait for it.
+- **Your cards have passed the quick check** from [guide, step 13](GUIDE.md#13-test-each-card-for-wrong-results). Do not flash a card that already computes wrong. The quick check runs both cards together and only for a few minutes, so it can miss a rare error. The two-hour test of each single card is not in this repository yet, and all our own runs of it came after flashing. If you want to know more about your cards before you flash, wait for it. Repeat the check after the flash.
 - You have a keyboard and a screen at the machine, and the screen is **not** connected to an MI50. Try it: open the BIOS setup once and the boot menu once.
 - You have a second computer for this page and the backups, and a backup of the host's own data.
 - The machine will not lose power. Do not flash during a storm or on a loose plug.
@@ -405,7 +405,7 @@ The file is 1 MiB, twice as large as the one you flashed. So a direct comparison
 >
 > - **Do not restart and do not switch off.** Leave the power and the fans on.
 > - **Do not switch the services from step 1 on again.** The guard may switch the machine off when only one card works.
-> - **Do not write again,** to neither card. Do not begin "Way back", it starts with a restart.
+> - **Do not write to either card again.** Do not begin "Way back", it starts with a restart.
 > - Save everything the tool has printed, the output of `./amdvbflash -i` and the files you read back. Copy them to the second computer.
 > - Ask us in an issue of this repository.
 >
@@ -504,7 +504,7 @@ Expected: four times `OK`. **Stop unless all four backup files say `OK`,** and d
 
 **4. Write the original back. Only one card per start.** Take a card that shows -111, and the number that `-i` has just shown for it. Go on to step 5 only if everything in this step was as expected.
 
-> **If anything is different, or if the line `card … restored` is missing:** do not write again, to neither card. Leave the power and the fans on. Do not restart. Go on with the stop in 6d.
+> **If anything is different, or if the line `card … restored` is missing:** do not write to either card again. Leave the power and the fans on. Do not restart. Go on with the stop in 6d.
 
 For the card on bus 03 (here number `0`), first keep it awake:
 

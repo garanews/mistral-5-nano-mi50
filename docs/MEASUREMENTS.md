@@ -1,6 +1,6 @@
 # Measurements
 
-**Two cards (Felix's machine): 2× MI50 32 GB, 150 W limit per card, PCIe 3.0 x8, i7-7700, 64 GB RAM. Experts in MXFP4, nearly everything else in Q8_0. Mode `safe`, 24 December 2026.**
+**Two cards (Felix's machine): 2× MI50 32 GB, 150 W limit per card, PCIe 3.0 x8, i7-7700, 64 GB RAM. Experts in MXFP4, nearly everything else in Q8_0. Mode `safe`, 27 December 2026, unless a section says otherwise.**
 
 ## What is in which format
 
@@ -16,7 +16,7 @@ Counted from the header of the model file, 98.5 billion values:
 
 ## Speed on two cards
 
-**Through the server,** 30 everyday questions one after the other, reading included, no randomness, low thinking level: 47,473 tokens in 227 seconds, **209 tokens per second**, twice in a row with the same answers. Question by question the median is 207. All 30 answers ended on their own. The questions are in [`tools/everyday/questions.jsonl`](../tools/everyday/questions.jsonl): household, operations, writing, knowledge, reasoning, four programming tasks and two longer texts. We wrote them for this measurement. To repeat it, start the server and run `tools/everyday.py`.
+**Through the server,** 30 everyday questions one after the other, reading included, no randomness, low thinking level: 47,473 tokens in 225 seconds, **211 tokens per second**, twice in a row with the same answers. Question by question the median is 206. All 30 answers ended on their own. The questions are in [`tools/everyday/questions.jsonl`](../tools/everyday/questions.jsonl): household, operations, writing, knowledge, reasoning, four programming tasks and two longer texts. We wrote them for this measurement. To repeat it, start the server and run `tools/everyday.py`.
 
 An older set of ours, which we cannot publish because it is about our own homes, gave 184. Four of its questions are programming tasks with 88 automatic tests, and this version passes all of them.
 
@@ -24,16 +24,48 @@ An older set of ours, which we cannot publish because it is about our own homes,
 
 | Prompt | Reading t/s | Writing t/s, plain | Writing t/s, one token guessed ahead |
 |---|---:|---:|---:|
-| short 1, 40 tokens, German | – | 172 | 202 |
-| short 2, 47 tokens, German | – | 172 | 230 |
-| short 3, 36 tokens, English | – | 172 | 189 |
-| short 4, 36 tokens, English | – | 172 | 207 |
-| operating log, 6,099 tokens | 2,319 | 164 | 225 |
-| operating log, 14,023 tokens | 2,312 | 160 | 220 |
+| short 1, 40 tokens, German | – | 172 | 205 |
+| short 2, 47 tokens, German | – | 172 | 235 |
+| short 3, 36 tokens, English | – | 172 | 194 |
+| short 4, 36 tokens, English | – | 173 | 211 |
+| operating log, 6,099 tokens | 2,411 | 164 | 230 |
+| operating log, 14,023 tokens | 2,403 | 160 | 223 |
 
-With guessing switched on, reading is about 1 % slower (2,287 and 2,281), because the guessing part has to read the text too. The three passes of a line differed by less than 0.7 %.
+With guessing switched on, reading is about 1 % slower (2,380 and 2,369), because the guessing part has to read the text too. The three passes of a line differed by less than 0.8 %.
 
 **Long texts through the server:** 180,447 tokens read at 1,791 tokens per second, then written at 152. The whole request took 104 seconds. A new question about a 14,000-token text it already knows starts after 0.9 instead of 6.2 seconds, with the same answer as without that memory.
+
+## Several chats at once
+
+The server computes **two chats in one step**. More of them take turns after about 1.5 seconds, and a waiting chat keeps its place in system RAM. The same 30 everyday questions, no randomness, reading included:
+
+| | All together | Same answers as alone |
+|---|---:|---:|
+| one after the other | 211 tokens/s | |
+| two at a time | **250 tokens/s** | 30 of 30 |
+| four at a time ¹ | 246 tokens/s | 30 of 30 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/chats-dark.svg">
+  <img src="images/chats-light.svg" width="640" alt="Bar chart, 30 everyday questions through the server: 211 tokens per second one chat after the other, 250 with two chats at once, about 125 for each.">
+</picture>
+
+A step for two chats takes about 8 milliseconds, a step for one 5.8: a large part of it is loading weights, and both chats use the same ones. In exchange the pair does not guess ahead. So each of the two chats writes at about 125 tokens per second, and somebody who is alone keeps the full speed.
+
+**How long somebody waits for the answer to begin** (`tools/chats.py`):
+
+| | First text after |
+|---|---:|
+| free server | 0.08 s |
+| while a long answer is written for somebody else | **0.10 s**, before 13.7 s ¹ |
+| while a text of 28,239 tokens is read for somebody else | 0.9 s |
+| going on with that chat after another one | 0.5 s |
+
+In the last row it is the first piece of the thinking. When the short question came in, the long answer paused for 0.09 seconds. A question with a picture stopped it for about a second in our test, until the answer to it was done.
+
+**What this costs:** each of two chats can use half of the context, about 98,000 tokens. A longer one runs alone and takes turns with the others. One with pictures runs alone to its end. `CHAT_MEMORY` sets how much RAM the waiting chats may use, 50 chats needed 9.6 GiB in our test. When it is full, the oldest waiting chats have to be read again. Very short ones are often read again anyway, that costs almost nothing.
+
+¹ Mode `full`, 27 December. "Before" is the build without these changes, with a long answer of 3,000 tokens. `tools/chats.py` asks for 1,500, so the old server would take about half as long there.
 
 ## With randomness
 
@@ -48,6 +80,8 @@ We measured it on our cards the same evening, mode `safe`, 150 W, both ways in t
 | program code, 6,128 tokens | 151 | 161 | 173 | **195** |
 | long text, 28,000 tokens | 140 | 150 | 162 | **179** |
 
+Since 27 December the 30 questions run at **205 tokens per second** with randomness, reading included.
+
 1,024 tokens each, 512 after the long text. "Guessing" means one token guessed ahead, as the server does. **Through the server,** the 30 everyday questions with randomness went from 176 to **200 tokens per second**, reading included (42,150 tokens, one run each). We stopped the answers at 4,096 tokens there, which cut two of them off. `tools/everyday.py --seed 101` asks the same way with a higher limit.
 
 **The words stay the same** for the same seed, in every one of these runs and in all 30 answers. We also compared 6,900 rows of candidates from the new way with an exact sort: no difference. If too many candidates fall into one group, the step uses the former kernel. After a short question that is rare. After the 28,000 tokens it happened in about one of five steps per card, which is probably why the gain is smaller there. We forced this way out as well, with the same words.
@@ -58,15 +92,15 @@ The cards can exchange their results through system RAM (`safe`), or write them 
 
 | Tokens per second | `safe` | `full` |
 |---|---:|---:|
-| 30 everyday questions through the server | 209 | 211 |
-| four short prompts, plain | 172 | 173 |
-| four short prompts, one token guessed ahead | 207 | 209 |
-| 6,099 tokens, reading | 2,319 | 2,346 |
-| 6,099 tokens, writing with one token guessed ahead | 225 | 227 |
-| 14,023 tokens, reading | 2,312 | 2,340 |
-| 14,023 tokens, writing with one token guessed ahead | 220 | 221 |
+| 30 everyday questions through the server | 211 | 213 |
+| four short prompts, plain | 172 | 174 |
+| four short prompts, one token guessed ahead | 211 | 214 |
+| 6,099 tokens, reading | 2,411 | 2,447 |
+| 6,099 tokens, writing with one token guessed ahead | 230 | 232 |
+| 14,023 tokens, reading | 2,403 | 2,439 |
+| 14,023 tokens, writing with one token guessed ahead | 223 | 225 |
 
-**The largest difference is 1.2 %,** and both write the same words. Two things made that possible: the kernels fetch everything else before they wait for the other card, and while reading, the copy engine fetches the other card's half from RAM while the compute units keep working. Before that, `safe` was up to 10 % slower.
+**The largest difference is 1.5 %,** and both write the same words. Two things made that possible: the kernels fetch everything else before they wait for the other card, and while reading, the copy engine fetches the other card's half from RAM while the compute units keep working. Before that, `safe` was up to 10 % slower.
 
 **On unmodified cards expect a little less.** Our cards show all 32 GB over PCIe, with the original firmware it is only 16 GB. As far as we can tell from its source, ROCm then keeps the start data of our kernels in system RAM instead of on the card. We imitated this on our cards with `ROC_ENABLE_LARGE_BAR=0`, on 25 December, three prompts, two runs each: the same words, reading unchanged, **writing 3.5 % slower, and 2.7 % slower with guessing.** We have not run this build with the original firmware ourselves.
 
@@ -74,50 +108,81 @@ Both runs used our cards with the new firmware. `safe` needs nothing of what tha
 
 ## Energy
 
-Measured on 24 December 2026 with a smart plug that feeds the whole computer: two MI50 at a 150 W limit, i7-7700, and a third, small card that watches cameras and keeps running. One value every 5 seconds, two to four minutes per line.
+Measured on 27 December 2026 in mode `safe` with a smart plug that feeds the whole computer: two MI50 at a 150 W limit, i7-7700, and a third, small card that watches cameras and keeps running. One value every 5 seconds, one and a half to four minutes per line.
 
 | | Tokens/s | At the wall | Per 1,000 tokens ¹ | Tokens per kWh ¹ |
 |---|---:|---:|---:|---:|
-| writing, plain | 172 | 473 W | 0.78 Wh | 1.3 million |
-| writing, one token guessed ahead | 196 | 478 W | 0.69 Wh | 1.4 million |
-| reading, 14,023 tokens | 2,311 | 477 W | 0.06 Wh | 17 million |
-| model loaded, nothing to do | – | 115 W | – | – |
+| writing, plain | 172 | 447 W | 0.74 Wh | 1.4 million |
+| writing, one token guessed ahead | 200 | 448 W | 0.64 Wh | 1.6 million |
+| reading, 14,023 tokens | 2,401 | 454 W | 0.05 Wh | 18 million |
+| model loaded, nothing to do ² | – | 115 W | – | – |
 
 ¹ Counted over the whole measuring time, with reading the question and the short pauses between the runs. So it is a little more than watts divided by speed.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/energy-dark.svg">
-  <img src="images/energy-light.svg" width="620" alt="Bar chart, watt hours at the wall for 1,000 tokens: writing with one token guessed ahead 0.69, plain writing 0.78, reading 0.06.">
+  <img src="images/energy-light.svg" width="620" alt="Bar chart, watt hours at the wall for 1,000 tokens: writing with one token guessed ahead 0.64, plain writing 0.74, reading 0.05.">
 </picture>
 
-The cards' own sensors showed 148 to 153 W each. Writing: one short prompt, 1,800 tokens each time, 10 and 12 passes. Reading: the same text 38 times, twice in each of 19 passes, measured from the second time on. With guessing, the value depends on the text like the speed does: a text that is easier to guess needs less.
+The cards' own sensors showed 148 to 152 W each. Writing: one short prompt, 1,800 tokens each time, 9 and 13 passes. Reading: the same text 36 times, twice in each of 18 passes, measured from the second time on. With guessing, the value depends on the text like the speed does: a text that is easier to guess needs less.
 
-### 150 or 110 W per card
+On 24 December the same measurement gave 0.78, 0.69 and 0.06 Wh. Since then we changed the engine and also settings of our machine, so the difference does not come from the engine alone.
+
+² Measured on 24 December.
+
+The third card is a special case of our machine: a GTX 1060 that watches cameras. Its own sensor shows about 20 W, and 6 W when it has nothing to do. All values for the whole computer on this page include it. By that sensor, 1,000 written tokens would need about 0.03 Wh less without it. We have not measured that at the wall.
+
+### Which power limit saves most
+
+The same 30 everyday questions through the server, no randomness, on 27 December 2026. Each limit ran twice, from 150 down to 100 W and back up. All 30 answers were the same in all eight passes. Mode `full`, with the build we use at home. At 150 W it was about 1 % faster than the build from this repository (216 instead of 213 tokens per second). We have not looked for the reason.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/power-dark.svg">
+  <img src="images/power-light.svg" width="760" alt="Bar chart: at 150, 125, 110 and 100 W per card the engine writes 216, 202, 189 and 176 tokens per second and needs 0.60, 0.55, 0.52 and 0.51 Wh for 1,000 tokens.">
+</picture>
+
+| Limit per card | Writing | At the wall | Per 1,000 tokens | Reading, 17,400 tokens |
+|---:|---:|---:|---:|---:|
+| 150 W | 216 tokens/s | 466 W | 0.60 Wh | 2,222 tokens/s |
+| 125 W | 202 (−6 %) | 400 W | 0.55 Wh | 2,036 |
+| 110 W | 189 (−12 %) | 353 W | 0.52 Wh | 1,893 |
+| 100 W | 176 (−18 %) | 322 W | 0.51 Wh | 1,785 |
+
+The reading column was measured through the server, with a build from before we [reordered the kernels](TUNING.md). The build from this repository, started without the server, read faster at 110 W: 2,165 tokens per second for a text of 4,096 tokens and 2,084 for 16,384 in mode `full`, 2,139 and 2,064 in `safe`. Each is the middle of five runs from 27 December.
+
+**125 W is a good compromise:** 6 % slower, 9 % less energy (calculated before rounding). The step from 110 to 100 W saves only another 2 % and costs 7 % of the speed. In money it is almost nothing: 110 instead of 150 W saves 81 Wh in one million tokens. A computer that needs 1 W less while it waits saves more than that in four days.
+
+### 150 or 110 W per card, with long thinking
 
 While the cards answered the [GPQA questions](BENCHMARK.md), we lowered the limit for the last passes. All passes in this table are complete, with the same 198 questions, high thinking, randomness and one token guessed ahead, on 25 and 26 December 2026:
 
-| Limit per card | Passes | Tokens/s | At the wall | Per 1,000 tokens | Correct |
+| Limit per card | Passes | Tokens/s, reading included | At the wall | Per 1,000 tokens | Correct |
 |---:|---:|---:|---:|---:|---:|
 | 150 W | 2 | 172 | 438 W | 0.71 Wh | 180 and 180 of 198 |
 | 110 W | 1 | 157 | 335 W | 0.59 Wh | 181 of 198 |
 
-**110 W costs 9 % of the speed and saves 16 % of the energy per token.** Do not compare these values with the table above: these are long answers with randomness, and the third card had nothing to do in these runs. We have not measured reading at 110 W with this model.
+**110 W costs 9 % of the speed and saves 16 % of the energy per token.** Do not compare these values with the table above: these are long answers with randomness, and the third card had nothing to do in these runs.
 
 ## Four cards
 
-**Preliminary.** Four MI50 32 GB in Oktay's machine, 150 W limit per card, PCIe 3.0 x8, no randomness, 512 tokens, average of three runs in one session, 24 December 2026:
+**Preliminary.** Four MI50 32 GB in Oktay's machine, 150 W limit per card, PCIe 3.0 x8, no randomness, 512 tokens, average of three runs, 27 December 2026:
 
-| Prompt | Reading t/s | Writing t/s, plain | Writing t/s, one token guessed ahead |
-|---|---:|---:|---:|
-| short, 40 tokens | – | 210.5 | 235.4 |
-| 6,099 tokens, operating log | 3,072 | 199.1 | 264.4 |
-| 6,128 tokens, code | 3,072 | 199.6 | 252.6 |
+| Prompt | Mode | Reading t/s | Writing t/s, plain | Writing t/s, one token guessed ahead |
+|---|---|---:|---:|---:|
+| short, 40 tokens | `full` | – | 210.2 | 235.9 |
+| | `safe` | – | 203.4 | 228.3 |
+| 6,099 tokens, operating log | `full` | 3,058 | 200.8 | 267.8 |
+| | `safe` | 2,464 | 195.5 | 261.2 |
 
-The code prompt is not in this repository. With guessing, reading was about 1 % slower in the version of the day before. In an earlier, slower version the cards drew 99 to 119 W while writing. We have not measured this again with this build.
+In `full` the cards write directly into each other's memory, in `safe` they exchange through system RAM. For each prompt, all twelve runs wrote the same words, in both modes. No card got hotter than 56 °C. The two modes ran one after the other, not in turn. The program was bound to the cores and the memory of the first of the two processors with `numactl`, which the script does not do by itself. The card that failed the [card test](CARD-TEST.md) ran with 25 mV more, as in the experiments in which it made no mistake. That is not a repair we can recommend.
 
-The program for four cards comes out of the build, but the script that sets its switches is not in this repository yet. We will add it when we repeat these runs.
+The build of 24 December wrote up to 1.3 % slower in `full` and read 0.5 % faster. With that build we also measured a text of 6,128 tokens of code: 199.6 tokens per second plain, 252.6 guessing. That text is not in this repository. In an earlier, slower version the cards drew 99 to 119 W while writing. We have not measured this again with this build.
 
-**Why preliminary:** one of the four cards gives a wrong number now and then ([card test](CARD-TEST.md)). We repeated 18 long answers of an earlier version with every card in another role, and all of them came out word for word the same. So we found no effect on our results, but a rare single error is still possible. We will repeat the runs in this table once all four slots have passed the test. The four-card engine is a program for measuring so far, not a chat server.
+With randomness, a newer version of this program with the [faster search](#with-randomness) went from 222 to 227 tokens per second after a short question and from 245 to 250 after 6,099 tokens, with one token guessed ahead. The gain is smaller than on two cards, because the four-card engine had half of this improvement already. The program in this repository always takes the most likely token, so you cannot repeat these two values with it yet.
+
+To repeat it, stop everything else on the cards and run `MODELS=/path/to/models tools/measure-four.sh`. It takes the short prompt and the first text of the table, three passes each with and without guessing, and checks that all six write the same words. To compare `safe` with `full`, run it once for each and compare the last column of the two tables. That can find errors that come and go, but not a card that is wrong in the same way every time. It uses mode `safe`. `MODE=full` needs [all 32 GB over PCIe](FULL-BAR.md) and a [kernel that allows it](KERNEL-P2P.md). For `safe` you should need neither, but Oktay's machine had both, so we could not test it without them.
+
+**Why preliminary:** one of the four cards gives a wrong number now and then ([card test](CARD-TEST.md)). We repeated 18 long answers of an earlier version with every card in another role, and all of them came out word for word the same. We compared the words, not every number behind them. So we found no effect on our results, but a rare single error is still possible. We will repeat the runs in this table once all four slots have passed the test. The four-card engine is a program for measuring so far, not a chat server.
 
 ## How exact is it
 
@@ -142,4 +207,4 @@ On 22 December two AI models, GPT-6.3 Astra and Claude Opus 5.5, compared answer
 
 ## Public benchmark
 
-GPQA Diamond 91.0 % with high thinking, average of four passes. HumanEval+ 93.5 % and IFBench 74.2 % with low thinking, averages of three passes. All numbers: [BENCHMARK.md](BENCHMARK.md).
+GPQA Diamond 91.0 % with high thinking, average of four passes. 25 of the 792 answers had stopped at the limit for thinking. We asked these again with 61,440 instead of 49,152 tokens, and it did not help: 90.8 %. HumanEval+ 93.5 % and IFBench 74.2 % with low thinking, averages of three passes. All numbers: [BENCHMARK.md](BENCHMARK.md).
