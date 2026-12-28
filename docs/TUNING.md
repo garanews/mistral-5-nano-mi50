@@ -186,7 +186,7 @@ Measured on Oktay's machine with four MI50 at 150 W. **Preliminary:** one of the
 
 | | Idea | Two cards | Four cards | Why |
 |---|---|---:|---:|---|
-| ❌ | Guess two tokens ahead | −9 to −19 % | −1 to −10 % | the second guess is right too rarely |
+| ❌ | Guess two tokens ahead | −9 to −19 % | −1 to −10 % | the second guess is right too rarely. Four cards: 10 % after a short prompt, 1 % after a long one. In an earlier build it was 21 and 13 % |
 | ❌ | Guess three tokens ahead | −17 to −29 % | −34 % | the same |
 | ❌ | Leave out uncertain guesses (`ABSTAND`) | −2 to −7 % | −2 % | drops too many right ones |
 | ❌ | 72 instead of 100 or 144 sums per token (`SUMMEN72`) | −3 to −10 % | −12 % | larger packets, and nothing left to compute meanwhile |
