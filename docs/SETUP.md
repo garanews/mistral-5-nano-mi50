@@ -26,7 +26,8 @@ The script looks for free MI50s itself, picks two and prints which ones. To choo
 | `TEMPERATURE` | 1.0 | |
 | `THINK_LIMIT` | 8192 | thinking stops after this many tokens and the answer begins. `-1` means no limit, `0` no thinking. Questions with pictures stop at 1,000. A single request can set its own limit with `reasoning_budget_tokens`, also with pictures. With a limit set, the thinking gets at most three quarters of the longest answer allowed (`max_tokens`), so that something is left for the answer itself |
 | `POWER_LIMIT` | 150 | the highest limit in watts that `start.sh` accepts. It does not set the limit. Our cooling is made for 150 W |
-| `PYTHON` | python3 | another Python for the chat server, for example from a virtual environment. It needs `jinja2` |
+| `PYTHON` | python3 | another Python for the chat server, for example from a virtual environment. It has to be Python 3.8 or newer with `jinja2` |
+| `KEEP_MODEL_IN_RAM` | 0 | `1` lets the system keep the model file in its page cache after loading. This can speed up restarts on slow disks. The whole file takes about 60 GB of free RAM, a part of it may also help. We have not measured it. The hint came from [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1) |
 | `THREADS` | 7 | for loading and for pictures |
 
 ## How we check that no card reads from the other

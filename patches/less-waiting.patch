@@ -911,8 +911,8 @@ index fa8079c..cb247f0 100644
              if finish == "error":
                  total["errors"] += 1
              STATS["last"] = dict(t, rid=rid, stop=why, when=int(time.time()))
-+            STATS["recent"].append({k: t[k] for k in ("cache_n", "prompt_n", "prompt_ms", "predicted_n", "predicted_ms")}
-+                                   | {"rid": rid, "stop": why, "end": round(time.time(), 2)})
++            STATS["recent"].append(dict({k: t[k] for k in ("cache_n", "prompt_n", "prompt_ms", "predicted_n", "predicted_ms")},
++                                        rid=rid, stop=why, end=round(time.time(), 2)))
  
      @staticmethod
      def _usage(prompt, st):

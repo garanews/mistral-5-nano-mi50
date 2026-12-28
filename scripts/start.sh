@@ -17,11 +17,14 @@ case $kernels in standard|plain) ;; *) echo "KERNELS must be standard or plain."
 host=${LISTEN:-127.0.0.1}
 limit=${THINK_LIMIT:-8192}
 if [[ ! $limit =~ ^(-1|[0-9]+)$ ]]; then echo "THINK_LIMIT must be a number of tokens, or -1 for no limit." >&2; exit 2; fi
+keep=${KEEP_MODEL_IN_RAM:-0}
+if [[ ! $keep =~ ^[01]$ ]]; then echo "KEEP_MODEL_IN_RAM must be 0 or 1." >&2; exit 2; fi
 if [[ $host != 127.0.0.1 && -z ${QZ_API_KEY_FILE:-} ]]; then echo "Set QZ_API_KEY_FILE before you open the server to a network." >&2; exit 2; fi
 
 . "$here/scripts/cards.sh"
 check_build "$build" libquartz-nano.so server/{quartz_server,dialects,quartz_trace}.py
 python=${PYTHON:-python3}
+if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 8))'; then echo "$python does not run or is too old. Set PYTHON to a Python 3.8 or newer." >&2; exit 2; fi
 if ! "$python" -c 'import jinja2' 2>/dev/null; then echo "$python has no jinja2, which the chat server needs. Install it, or set PYTHON to a Python that has it." >&2; exit 2; fi
 pick_cards "$cards"      # the chat server runs on two cards; the four-card engine is a program for measuring so far
 engine_settings
@@ -33,6 +36,8 @@ export QZ_TP2_STAND=1111111111110111 QZ_TP2_TRIAL=$kernels QZ_TP2_EXTRA_ROWS=163
 memory=${CHAT_MEMORY:-$(awk '/^MemAvailable:/{g=int($2/1048576/4); print (g>10 ? 10 : g)}' /proc/meminfo)}
 if [[ ! $memory =~ ^(0|[1-9][0-9]*)$ ]]; then echo "CHAT_MEMORY must be a whole number of GiB, 0 for one request after the other." >&2; exit 2; fi
 if ((memory)); then export QZ_PARK_GB=$memory QZ_TP2_PAIR=1; echo "Two chats at a time, $memory GiB for waiting ones" >&2; else echo "One request after the other" >&2; fi
+# For a slow disk and a lot of RAM: leave the model file in the page cache, so that the next start need not read it again.
+if ((keep)); then export QZ_KEEP_PAGECACHE=1; fi
 # Thinking stops after this many tokens and the answer begins. A request can set its own limit with reasoning_budget_tokens.
 export QZ_THINK_BUDGET=$limit
 # How long an answer may get, thinking included, when a request does not say it (max_tokens).
