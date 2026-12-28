@@ -106,6 +106,75 @@ The cards can exchange their results through system RAM (`safe`), or write them 
 
 Both runs used our cards with the new firmware. `safe` needs nothing of what that firmware or the kernel change: [the first independent rebuild](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1) ran on unmodified cards with a stock kernel.
 
+## Unmodified cards at 130 W
+
+Measured by [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1) on 28 December 2026: 2× MI50 32 GB with the original firmware (VBIOS `113-D1631711-100`, 16 GB visible over PCIe), **130 W** limit per card, PCIe 3.0 x16, 2× Xeon E5-2699A v4, 512 GB RAM, the stock kernel 6.8 of Ubuntu. Mode `safe`, `CONTEXT=262144`, `CHAT_MEMORY=32`, one token guessed ahead, through the server.
+
+### From a short question to a full context
+
+| Tokens in the context | Reading t/s | Time to read | Writing t/s, before | Writing t/s, now | The same, no randomness |
+|---:|---:|---:|---:|---:|---:|
+| 947 | 1,788 | 0.5 s | 196 | **195** | 191 |
+| 3,786 | 2,083 | 1.8 s | 187 | **186** | 184 |
+| 9,407 | 2,134 | 4.4 s | 186 | **187** | 182 |
+| 20,558 | 2,127 | 9.7 s | 162 | **182** | 192 |
+| 41,268 | 2,041 | 20.2 s | 158 | **180** | 191 |
+| 62,633 | 1,976 | 31.7 s | 155 | **177** | 191 |
+| 83,555 | 1,917 | 43.6 s | 151 | **175** | 189 |
+| 102,954 | 1,864 | 55.2 s | 146 | **171** | 182 |
+| 133,152 | 1,789 | 74.4 s | 141 | **168** | 187 |
+| 163,216 | 1,723 | 94.8 s | 134 | **163** | 177 |
+| 204,551 | 1,637 | 125.0 s | 127 | **159** | 173 |
+| 246,571 | 1,557 | 158.3 s | 122 | **156** | 169 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/long-texts-dark.svg">
+  <img src="images/long-texts-light.svg" width="760" alt="Line chart, tokens per second while writing at 130 W per card: with the index in seven launches from 196 after 947 tokens down to 122 after 246,571, with the index in three launches from 195 down to 156.">
+</picture>
+
+"Before" is this repository at `bfa2089`, "now" adds [the index in three launches](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/3). Reading does not use it and stays the same.
+
+**How it was measured:** each text was read once from the beginning. Then the server wrote five answers of 800 tokens each about it, low thinking level: two programming tasks with two seeds each at temperature 1.0 and min-p 0.005, and one answer without randomness. The writing speeds do not include reading. Single answers were up to 6 % away from the average of their line. The texts are C++ headers, about 164,000 tokens of them. The two longest texts repeat a part of these.
+
+### Two long chats at once
+
+Both chats write 800 tokens about different texts that the server has read before. Tokens per second of both together, including the end of the text, which has to be read again:
+
+| Tokens in each chat | One after the other | Two at once, before | Two at once, now |
+|---:|---:|---:|---:|
+| 20,559 | 162 | 186 | **203** |
+| 41,269 | 148 | 168 | **180** |
+| 62,634 ¹ | 125 and 135 | 141 and 155 | **153 and 168** |
+| 83,556 | 113 | 126 | **139** |
+| 112,534 | 104 | 114 | **122** |
+| 128,173 | 107 | 118 | **129** |
+
+All answers had the same words as when the chats ran alone. "Before" is the step for two chats with the index in seven launches. With `CONTEXT=262144` each of two chats can use 131,072 tokens.
+
+A short question got its first word after **0.14 s** while a long answer was being written after 62,634 tokens, and after **3.6 s** while 102,963 new tokens were being read for somebody else. One run each.
+
+¹ Measured twice. How much of the end is read again differs from run to run.
+
+### Four hours without a stop
+
+One to three clients at once, texts up to 204,557 tokens, clients that hang up in the middle, and a clean restart about every half hour:
+
+| | |
+|---|---:|
+| requests | 819, of them 97 cut off on purpose |
+| written / read ² | 585,261 / 18,179,927 tokens |
+| answers compared with those of the same question asked alone | 521 of 521 equal |
+| restarts | 7 |
+| errors or stops | 0 |
+| whole answer to a short question, 60 tokens at most | 1.5 s in the middle, 9.4 s at worst |
+| hottest value of the cards' own sensors | 86 °C chip, 79 °C memory |
+
+² Without the requests that were cut off.
+
+This ran on `bfa2089` with the faster index for one and for two chats, plus a small local change to the server that does not touch the engine. An earlier version of the index, on an older build, stopped once with `TP2 push: host timeout` on 27 December. The cause is not known, and it has not happened again ([pull request 3](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/3)).
+
+**Not measured:** the power of the whole computer, and pictures.
+
 ## Energy
 
 Measured on 27 December 2026 in mode `safe` with a smart plug that feeds the whole computer: two MI50 at a 150 W limit, i7-7700, and a third, small card that watches cameras and keeps running. One value every 5 seconds, one and a half to four minutes per line.
