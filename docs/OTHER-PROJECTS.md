@@ -13,7 +13,22 @@ All of these run Mistral 5 Nano on MI50 cards. **Our numbers are measured by us,
 
 On our own two cards llama.cpp wrote about 38 tokens per second, without guessing and with most of the rest in BF16. **Without guessing this build writes about four times as fast,** with it about five times.
 
-**quartz now has its own code for this model on two cards.** It was written anew since 19 December, this build still stands on [pull request 48](https://github.com/iacopPBK/gfx906-quartz/pull/48). From what its authors report, it reads 5 to 7 % faster than we do: 2,277 and 2,226 tokens per second for texts of 4,096 and 16,384 tokens at 110 W, where [we measured 2,165 and 2,084](MEASUREMENTS.md#which-power-limit-saves-most). Both send directly from card to card, but the computers are different. It also keeps much longer texts, about 800,000 tokens instead of our 196,000. What this build adds is two chats in one step, which quartz lists as "not yet" for this model. **Which one writes faster we do not know:** we have not run both with the same questions on the same cards.
+**quartz now has its own code for this model on two cards.** It was written anew since 19 December, this build still stands on [pull request 48](https://github.com/iacopPBK/gfx906-quartz/pull/48). From what its authors report, it reads 5 to 7 % faster than we do: 2,277 and 2,226 tokens per second for texts of 4,096 and 16,384 tokens at 110 W, where [we measured 2,165 and 2,084](MEASUREMENTS.md#which-power-limit-saves-most). Both send directly from card to card, but the computers are different. It also keeps much longer texts, about 800,000 tokens instead of our 196,000. What this build adds is two chats in one step, which quartz lists as "not yet" for this model. On our own cards we have not run both with the same questions.
+
+**garanews has run both** on two unmodified MI50 at 130 W per card, on 28 December 2026: the same questions, randomness and answer length, one token guessed ahead, tokens per second:
+
+| Tokens in the context | Writing, this build | Writing, quartz | Reading, this build | Reading, quartz |
+|---:|---:|---:|---:|---:|
+| 947 | 195 | 171 | 1,788 | 1,188 |
+| 20,558 | 182 | 159 | 2,127 | 1,287 |
+| 62,635 | 177 | 156 | 1,976 | 1,266 |
+| 102,956 | 171 | 158 | 1,864 | 1,244 |
+| 163,218 | 163 | 155 | 1,723 | 1,165 |
+| 246,575 | 156 | 149 | 1,557 | 1,092 |
+| 326,056 | – | 148 | – | 1,081 |
+| 410,046 | – | 148 | – | 1,040 |
+
+This build writes 14 % faster after a short text and 4 % faster after 247,000 tokens. quartz loses less speed with length and goes on to 410,000 tokens, where this build has ended. **This may not be the best quartz can do:** both exchanged their results through system RAM here (`QZ_LINK=host` in quartz, `safe` in this build). The direct way was not tested on these cards. The reading speeds that the authors of quartz report with it are much higher. quartz was the main branch at `0fd8484`, 24 December. This build was `bfa2089` with [the faster index](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/3). How it was measured is in [MEASUREMENTS](MEASUREMENTS.md#unmodified-cards-at-130-w), texts of more than 164,000 tokens repeat themselves.
 
 ## Four cards
 
