@@ -90,6 +90,15 @@ The words stay the same for the same seed: 24 of 24 runs of `nemochonk-tp2` (6 o
 
 The first improvement from outside came from [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/pull/2): `top64`. On our cards, at 150 W, it brought 13 to 15 % with one token guessed ahead and 7 to 8 % without, after 28,000 tokens 11 and 7 %: [MEASUREMENTS](MEASUREMENTS.md#with-randomness).
 
+**28 December, long texts.** Same machine as for the table of 26 December: HP Z840, two unflashed MI50 at **130 W**, PCIe 3.0 x16, mode `safe`. Compared with the build of 27 December, one token guessed ahead.
+
+| | Change | Switch | Effect with randomness, by tokens already in the context |
+|---|---|---|---|
+| ✅ | The index of the attention in three launches instead of seven: four keys per wave, a histogram of the scores on the way, then count and write | `fastindex` | −0.6 to +1 % up to 9,000; +12 % at 20,000; +15 % at 63,000; +17 % at 103,000; +21 % at 163,000; +28 % at 247,000 |
+| ✅ | The same three launches in the step for two chats | `fastindex` | both chats together, reading included: +7 to +10 % between 20,000 and 125,000 tokens each |
+
+Both cards score every key and choose the 2,048 best on their own, so this time grows with the text. The new kernels give the same scores bit for bit and the same positions in the same order, for one or two rows while writing. Each step fills a histogram of the scores, which names the bin of the last winner. Only the keys in that bin are compared exactly. If more than 1,024 keys share it, for example many equal scores, one block divides the bin further: slower than before, but still exact.
+
 ## Reading on two cards
 
 | | Change | Switch | Effect |

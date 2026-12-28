@@ -1,0 +1,463 @@
+diff --git a/quartz/arch/nemochonk/nc_engine.h b/quartz/arch/nemochonk/nc_engine.h
+index 0305eba..94adad9 100644
+--- a/quartz/arch/nemochonk/nc_engine.h
++++ b/quartz/arch/nemochonk/nc_engine.h
+@@ -200,7 +200,7 @@ struct nc_card {
+     float * wy_U = nullptr, * wy_M = nullptr, * wy_ec = nullptr;
+     float * idx_q = nullptr, * idx_k = nullptr, * idx_w = nullptr, * idx_tmp = nullptr;
+     float * dsa_scores = nullptr;
+-    uint32_t * topk = nullptr;   // counters of k_nc_dsa_topk_wide for 4 rows, zero between steps
++    uint32_t * topk = nullptr;   // counters of k_nc_dsa_topk_wide for 4 rows, zero between steps. Behind them those of nc_index_fast.h for 2
+     int32_t * dsa_sel = nullptr;
+ 
+     // MoE / FFN scratch
+@@ -573,6 +573,13 @@ struct nc_engine {
+     bool wide_topk(int rows, int p0) const {
+         return trial.topkpos ? p0 >= nc_topk_wide_from(rows) : rows == 1 || capacity > 65536;
+     }
++    // The index of a decode step in three launches (nc_index_fast.h), and the counters of one of its rows.
++    bool fast_index(const nc_card & K) const {
++        return trial.fastindex && walk && K.topk && hp.idx_top_k == 2048 && hp.idx_n_head == 4 && hp.idx_head_dim == 128;
++    }
++    uint32_t * index_bins(const nc_card & K, int row) const {
++        return K.topk + (size_t) verify_capacity() * TOPK_WORDS + (size_t) row * INDEX_WORDS;
++    }
+     // While reading, the index scores of up to score_rows() rows go to the selection at once. Their
+     // products run in strips of DOTS rows: longer ones make the GEMM two to three times slower per
+     // row from 32K keys on. The scratch holds the scores (f32) and one strip of products (4 x f16).
+@@ -1492,8 +1499,8 @@ struct nc_engine {
+             NC_CHECK(qz_dmalloc(&K.idx_tmp,   (size_t) M_MAX * D * sizeof(float), "nc scratch"));
+             NC_CHECK(qz_dmalloc(&K.dsa_scores,(size_t) scratch_rows() * ((capacity + 63) & ~63) * sizeof(float), "nc scratch"));
+             if (walk) {
+-                NC_CHECK(qz_dmalloc(&K.topk, (size_t) verify_capacity() * TOPK_WORDS * sizeof(uint32_t), "nc scratch"));
+-                NC_CHECK(hipMemset(K.topk, 0, (size_t) verify_capacity() * TOPK_WORDS * sizeof(uint32_t)));
++                NC_CHECK(qz_dmalloc(&K.topk, ((size_t) verify_capacity() * TOPK_WORDS + 2 * INDEX_WORDS) * sizeof(uint32_t), "nc scratch"));
++                NC_CHECK(hipMemset(K.topk, 0, ((size_t) verify_capacity() * TOPK_WORDS + 2 * INDEX_WORDS) * sizeof(uint32_t)));
+             }
+             NC_CHECK(qz_dmalloc(&K.dsa_sel,   (size_t) M_MAX * hp.idx_top_k * sizeof(int32_t), "nc scratch"));
+             NC_CHECK(qz_dmalloc(&K.router_lg, (size_t) M_MAX * hp.n_expert * sizeof(float), "nc scratch"));
+@@ -3915,13 +3922,22 @@ struct nc_engine {
+                         if (score_one) {
+                             // Fixed launch size, dynamic valid prefix. Same stable
+                             // full-precision radix selector as the eager TP2 path.
+-                            if (walk && len <= 4) {
++                            const bool fast = len <= 2 && fast_index(K);
++                            uint32_t * const bins = fast ? index_bins(K, 0) : nullptr;
++                            if (fast) {
++                                auto score = len == 1 ? k_nc_index_score<1> : k_nc_index_score<2>;
++                                score<<<INDEX_GROUPS,256,0,K.st>>>(K.idx_q,K.idx_w,K.ikc[il],K.dsa_scores,bins,p0_mb,capacity,position);
++                            } else if (walk && len <= 4) {
+                                 auto score = len == 1 ? k_nc_dsa_score_walk<1> : len == 2 ? k_nc_dsa_score_walk<2> : k_nc_dsa_score_walk<4>;
+                                 score<<<nc_score_groups(len),256,0,K.st>>>(K.idx_q,K.idx_w,K.ikc[il],K.dsa_scores,p0_mb,capacity,len,position);
+                             } else
+                             k_nc_dsa_score_pf16<<<(capacity+3)/4,256,0,K.st>>>(
+                                 K.idx_q,K.idx_w,K.ikc[il],K.dsa_scores,p0_mb,capacity,len,position);
+-                            if (walk && K.topk && wide_topk(len, p0_mb)) {   // a few rows of a short context are faster on one block each
++                            if (fast) {
++                                const dim3 parts(INDEX_PARTS, len);
++                                k_nc_index_count<<<parts,256,0,K.st>>>(K.dsa_scores,bins,p0_mb,capacity,hp.idx_top_k,position);
++                                k_nc_index_write<<<parts,256,0,K.st>>>(K.dsa_scores,K.dsa_sel,bins,p0_mb,capacity,hp.idx_top_k,position);
++                            } else if (walk && K.topk && wide_topk(len, p0_mb)) {   // a few rows of a short context are faster on one block each
+                                 const dim3 all(TOPK_BLOCKS, len);
+                                 k_nc_dsa_topk_wide<0><<<all,256,0,K.st>>>(K.dsa_scores,K.dsa_sel,K.topk,p0_mb,capacity,hp.idx_top_k,position);
+                                 k_nc_dsa_topk_wide<1><<<all,256,0,K.st>>>(K.dsa_scores,K.dsa_sel,K.topk,p0_mb,capacity,hp.idx_top_k,position);
+diff --git a/quartz/arch/nemochonk/nc_host.h b/quartz/arch/nemochonk/nc_host.h
+index b22e593..bcd730f 100644
+--- a/quartz/arch/nemochonk/nc_host.h
++++ b/quartz/arch/nemochonk/nc_host.h
+@@ -46,6 +46,7 @@ struct trial_set {
+     bool uppair = false;
+     bool rmsslice = false;
+     bool ends = false;       // server: a prefix snapshot at the end of every prompt chunk
++    bool fastindex = false;  // decode, 1 or 2 rows: the index in three launches (nc_index_fast.h), same bits
+     bool topkpos = false;    // decode: choose the wide top-k by position, not by capacity
+     bool woq8 = false;       // TP2 prefill: fuse GDP output norm with Q8 quant for wo
+     bool dhead = false;      // TP2 draft: score only the reordered draft rows of output.weight
+@@ -85,6 +86,7 @@ struct trial_set {
+         if (name == "uppair") return uppair = true;
+         if (name == "rmsslice") return rmsslice = true;
+         if (name == "ends") return ends = true;
++        if (name == "fastindex") return fastindex = true;
+         if (name == "topkpos") return topkpos = true;
+         if (name == "woq8") return woq8 = true;
+         if (name == "dhead") return dhead = true;
+@@ -113,7 +115,7 @@ struct trial_set {
+     }
+     // Accepted on 22.12.2026 with depth 1 and Q8: same words as the plain path on every tested text.
+     static constexpr const char * standard = "pf8,packed,woq8,wyscan,fp4fast,argmax64,rmsslice,uppair,vup,vdown,vgemv,"
+-                                             "dhead,vdec,actq8,gselect,hcq8,vup2,vdownlds,topkpos,ends,rbf16,"
++                                             "dhead,vdec,actq8,gselect,hcq8,vup2,vdownlds,topkpos,fastindex,ends,rbf16,"
+                                              "top64,"      // 26.12.2026: sampled steps, same words, +12 %
+                                              // 23.12.2026: reads a sixth faster; with SLOT32 and DICHT32 closer to the exact path than the list
+                                              // before (19 texts, 15201 positions: 223 instead of 274 other winners).
+diff --git a/quartz/arch/nemochonk/nc_index_fast.h b/quartz/arch/nemochonk/nc_index_fast.h
+new file mode 100644
+index 0000000..edf4bbc
+--- /dev/null
++++ b/quartz/arch/nemochonk/nc_index_fast.h
+@@ -0,0 +1,320 @@
++// The index of the attention while writing, for one or two rows: the scores and the 2,048 positions of
++// k_nc_dsa_score_walk and k_nc_dsa_topk<true>, bit for bit and in the same order, in three launches.
++//   k_nc_index_score  four keys per wave instead of one, and a histogram of the scores on the way
++//   k_nc_index_count  the histogram names the bin of the last winner: count what lies above, list what lies in it
++//   k_nc_index_write  the last winner from the list, then the positions
++// The layout of the scan (16 lanes per key, sums folded with DPP) follows quartz main (iacopPBK, m5_index.h).
++#pragma once
++
++// Bins of the histogram: 1/128 wide from -16 to 16, the first and the last are open. The scores of the model lie
++// between about -14 and 9, a few dozen of them share the bin of the last winner. The selection only relies on a higher
++// bin never holding a lower score. Both kernels have to round alike, hence the explicit fma.
++static constexpr int INDEX_BINS = 4096, INDEX_LIST = 1024, INDEX_PARTS = 24;
++static constexpr int INDEX_GROUPS = 180;
++static constexpr int INDEX_WORDS = INDEX_BINS + 4 + INDEX_PARTS * 4 + 2 * INDEX_LIST;   // per row: histogram, facts, winners per wave, list
++__device__ __forceinline__ float nc_index_place(float f) { return __builtin_fmaf(f, 128.0f, 2048.0f); }
++// a.x * b.x + a.y * b.y in one instruction, rounded once like the two of k_nc_dsa_score_walk.
++__device__ __forceinline__ float nc_index_dot(const __half2 & a, const __half2 & b) {
++    typedef _Float16 pair __attribute__((ext_vector_type(2)));
++    pair x, y;
++    __builtin_memcpy(&x, &a, 4); __builtin_memcpy(&y, &b, 4);
++    return __builtin_amdgcn_fdot2(x, y, 0.0f, false);
++}
++__device__ __forceinline__ uint32_t nc_index_key(float f) {
++    const uint32_t u = __float_as_uint(f);
++    return u ^ (0x80000000u | (uint32_t) ((int32_t) u >> 31));
++}
++__device__ __forceinline__ uint32_t nc_index_bin(float f) { return (uint32_t) min(INDEX_BINS - 1, max(0, (int) nc_index_place(f))); }
++
++#define NC_ADD_DPP(D, X, C, B) "v_add_f32_dpp %" #D ", %" #X ", %" #X " " C " row_mask:0xf bank_mask:" #B "\n"
++// Steps 8, 4, 2, 1 of nc_wsum64 for four sums per row of 16 lanes. Sum h ends in lanes 4h to 4h+3.
++__device__ __forceinline__ void nc_index_fold(float (&d)[1][4], float (&s)[1]) {
++    asm("s_nop 1\n"
++        NC_ADD_DPP(1,1,"row_ror:8",0xf) NC_ADD_DPP(2,2,"row_ror:8",0xf) NC_ADD_DPP(3,3,"row_ror:8",0xf) NC_ADD_DPP(4,4,"row_ror:8",0xf)
++        NC_ADD_DPP(0,1,"row_ror:4",0x1) NC_ADD_DPP(0,2,"row_ror:4",0x2) NC_ADD_DPP(0,3,"row_ror:4",0x4) NC_ADD_DPP(0,4,"row_ror:4",0x8)
++        "s_nop 1\n" NC_ADD_DPP(0,0,"quad_perm:[2,3,0,1]",0xf)
++        "s_nop 1\n" NC_ADD_DPP(0,0,"quad_perm:[1,0,3,2]",0xf)
++        : "=&v"(s[0]), "+v"(d[0][0]), "+v"(d[0][1]), "+v"(d[0][2]), "+v"(d[0][3]));
++}
++__device__ __forceinline__ void nc_index_fold(float (&d)[2][4], float (&s)[2]) {
++    asm("s_nop 1\n"
++        NC_ADD_DPP(2,2,"row_ror:8",0xf) NC_ADD_DPP(6,6,"row_ror:8",0xf) NC_ADD_DPP(3,3,"row_ror:8",0xf) NC_ADD_DPP(7,7,"row_ror:8",0xf)
++        NC_ADD_DPP(4,4,"row_ror:8",0xf) NC_ADD_DPP(8,8,"row_ror:8",0xf) NC_ADD_DPP(5,5,"row_ror:8",0xf) NC_ADD_DPP(9,9,"row_ror:8",0xf)
++        NC_ADD_DPP(0,2,"row_ror:4",0x1) NC_ADD_DPP(1,6,"row_ror:4",0x1) NC_ADD_DPP(0,3,"row_ror:4",0x2) NC_ADD_DPP(1,7,"row_ror:4",0x2)
++        NC_ADD_DPP(0,4,"row_ror:4",0x4) NC_ADD_DPP(1,8,"row_ror:4",0x4) NC_ADD_DPP(0,5,"row_ror:4",0x8) NC_ADD_DPP(1,9,"row_ror:4",0x8)
++        "s_nop 0\n" NC_ADD_DPP(0,0,"quad_perm:[2,3,0,1]",0xf) NC_ADD_DPP(1,1,"quad_perm:[2,3,0,1]",0xf)
++        "s_nop 0\n" NC_ADD_DPP(0,0,"quad_perm:[1,0,3,2]",0xf) NC_ADD_DPP(1,1,"quad_perm:[1,0,3,2]",0xf)
++        : "=&v"(s[0]), "=&v"(s[1]), "+v"(d[0][0]), "+v"(d[0][1]), "+v"(d[0][2]), "+v"(d[0][3]),
++          "+v"(d[1][0]), "+v"(d[1][1]), "+v"(d[1][2]), "+v"(d[1][3]));
++}
++#undef NC_ADD_DPP
++template <int C> __device__ __forceinline__ float nc_index_dpp(float x) {
++    int v; __builtin_memcpy(&v, &x, 4);
++    v = __builtin_amdgcn_update_dpp(0, v, C, 15, 15, true);
++    __builtin_memcpy(&x, &v, 4);
++    return x;
++}
++
++// Grid: INDEX_GROUPS blocks of 256. bins: INDEX_WORDS per row, zero before, k_nc_index_write leaves it so.
++template <int R>
++__global__ void __launch_bounds__(256, 3) k_nc_index_score(
++        const float * __restrict__ iq, const float * __restrict__ iw, const __half * __restrict__ ikc,
++        float * __restrict__ scores, uint32_t * __restrict__ bins, int p0, int stride, const int32_t *position = nullptr) {
++    if (position) p0 = *position;
++    __shared__ uint32_t hist[INDEX_BINS];   // 16 bits per row: a block sees far fewer than 65,536 keys
++    const int tid = threadIdx.x, lane = tid & 15, n = p0 + R, step = (int) gridDim.x * 16;
++    static_assert(R == 1 || R == 2);
++    #pragma unroll
++    for (int b = 0; b < INDEX_BINS / 256; ++b) hist[b * 256 + tid] = 0u;
++    // Lane l holds the columns l, l+16, l+32, l+48 and their partners 64 further on: steps 32 and 16 of nc_wsum64
++    // stay inside the lane.
++    __half2 q[R][4][4];
++    float w[R][4];
++    #pragma unroll
++    for (int r = 0; r < R; ++r)
++        #pragma unroll
++        for (int h = 0; h < 4; ++h) {
++            const float * qh = iq + (r * 4 + h) * 128 + lane;
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) q[r][h][j] = __floats2half2_rn(qh[j * 16], qh[j * 16 + 64]);
++            w[r][h] = iw[r * 4 + h];
++        }
++    auto fetch = [&](int p, __half2 (&k)[4]) {
++        const __half * kp = ikc + (size_t) p * 128 + lane;
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) { k[j].x = kp[j * 16]; k[j].y = kp[j * 16 + 64]; }
++    };
++    int p = (int) blockIdx.x * 16 + (tid >> 4);
++    __half2 k[4];
++    if (p < n) fetch(p, k);
++    __syncthreads();
++    #pragma unroll 1
++    for (; p < n; p += step) {
++        float d[R][4], s[R];
++        #pragma unroll
++        for (int r = 0; r < R; ++r)
++            #pragma unroll
++            for (int h = 0; h < 4; ++h) {
++                float v[4];
++                #pragma unroll
++                for (int j = 0; j < 4; ++j) v[j] = nc_index_dot(q[r][h][j], k[j]);
++                d[r][h] = (v[0] + v[2]) + (v[1] + v[3]);
++            }
++        if (p + step < n) fetch(p + step, k);   // on its way while the sums are folded
++        nc_index_fold(d, s);
++        #pragma unroll
++        for (int r = 0; r < R; ++r) {
++            const float x = fmaxf(s[r], 0.0f);
++            const float e[4] = {x, nc_index_dpp<0x12C>(x), nc_index_dpp<0x128>(x), nc_index_dpp<0x124>(x)};
++            float tot = 0.0f;
++            #pragma unroll
++            for (int h = 0; h < 4; ++h) tot += e[h] * w[r][h];
++            if (!lane && p <= p0 + r) {
++                scores[(size_t) r * stride + p] = tot;
++                atomicAdd(&hist[nc_index_bin(tot)], r ? 65536u : 1u);
++            }
++        }
++    }
++    __syncthreads();
++    #pragma unroll 1
++    for (int b = tid; b < INDEX_BINS; b += 256) if (const uint32_t c = hist[b]) {
++        if (R == 1) atomicAdd(&bins[b], c);
++        else { if (c & 65535u) atomicAdd(&bins[b], c & 65535u); if (c >> 16) atomicAdd(&bins[INDEX_WORDS + b], c >> 16); }
++    }
++}
++
++// What the two launches of the selection share. Every block owns a stretch of the row, every wave a quarter of it.
++struct nc_index_row {
++    const float * sc;
++    int lo, hi, lane;
++    __device__ __forceinline__ nc_index_row(const float * sc, int n, int part, int parts) : sc(sc), lane(threadIdx.x & 63) {
++        const int whole = (n + 255) / 256;
++        lo = (int) ((int64_t) whole * part / parts) * 256;
++        hi = min(n, (int) ((int64_t) whole * (part + 1) / parts) * 256);
++    }
++    template <class F> __device__ __forceinline__ void each(F use) const {   // 256 scores at a time
++        #pragma unroll 1
++        for (int p = lo; p < hi; p += 256) use(p + lane * 4, *(const float4 *) (sc + p + lane * 4), hi - p - lane * 4);
++    }
++};
++// The bin in which the count from the top reaches need, 256 threads.
++struct nc_index_cut { uint32_t cut, above, size, wave[4]; };
++__device__ __forceinline__ void nc_index_find(const uint32_t (&h)[INDEX_BINS / 256], uint32_t need, nc_index_cut & to) {
++    const int tid = threadIdx.x, wave = tid >> 6, lane = tid & 63, each = INDEX_BINS / 256;
++    uint32_t sum = 0;
++    #pragma unroll
++    for (int j = 0; j < each; ++j) sum += h[j];
++    uint32_t ws = sum;
++    #pragma unroll
++    for (int off = 1; off < 64; off <<= 1) { const uint32_t up = __shfl_down(ws, off, 64); if (lane + off < 64) ws += up; }
++    if (!lane) to.wave[wave] = ws;
++    __syncthreads();
++    uint32_t a = ws - sum;
++    for (int i = wave + 1; i < 4; ++i) a += to.wave[i];
++    #pragma unroll
++    for (int j = each - 1; j >= 0; --j) {
++        if (a < need && a + h[j] >= need) { to.cut = (uint32_t) (tid * each + j); to.above = a; to.size = h[j]; }
++        a += h[j];
++    }
++    __syncthreads();
++}
++
++// Grid: (INDEX_PARTS, rows) blocks of 256. Counts the sure winners of every wave and lists the keys of the last bin.
++__global__ void __launch_bounds__(256, 2) k_nc_index_count(
++        const float * __restrict__ scores, uint32_t * __restrict__ bins, int p0, int stride, int top_k, const int32_t *position = nullptr) {
++    if (position) p0 = *position;
++    __shared__ nc_index_cut found;
++    const int tid = threadIdx.x, wave = tid >> 6, lane = tid & 63, row = blockIdx.y, n = p0 + row + 1;
++    if (n <= top_k) return;
++    uint32_t * mine = bins + (size_t) row * INDEX_WORDS, * info = mine + INDEX_BINS, * wins = info + 4;
++    uint32_t * list = wins + INDEX_PARTS * 4, * from = list + INDEX_LIST;
++    uint32_t h[INDEX_BINS / 256];
++    #pragma unroll
++    for (int j = 0; j < INDEX_BINS / 256; j += 4) {
++        const uint4 v = *(const uint4 *) (mine + tid * (INDEX_BINS / 256) + j);
++        h[j] = v.x; h[j + 1] = v.y; h[j + 2] = v.z; h[j + 3] = v.w;
++    }
++    nc_index_find(h, (uint32_t) top_k, found);
++    const uint32_t cut = found.cut, size = found.size;
++    const float bottom = cut ? (float) cut : -INFINITY, top = cut < INDEX_BINS - 1u ? (float) (cut + 1u) : INFINITY;
++    if (!tid && !blockIdx.x) { info[1] = cut; info[2] = size; info[3] = (uint32_t) top_k - found.above; }
++    const int part = blockIdx.x * 4 + wave;
++    uint32_t sure = 0;
++    nc_index_row(scores + (size_t) row * stride, n, part, INDEX_PARTS * 4).each([&](int, float4 f, int left) {
++        const float v[4] = {f.x, f.y, f.z, f.w};
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            const float at = nc_index_place(v[j]);
++            sure += (uint32_t) __popcll(__ballot(j < left && at >= top));
++            if (j < left && at >= bottom && at < top && size <= (uint32_t) INDEX_LIST) {
++                const uint32_t to = atomicAdd(&info[0], 1u);
++                list[to] = nc_index_key(v[j]); from[to] = part;
++            }
++        }
++    });
++    if (!lane) wins[part] = sure;
++}
++
++// Rare: more than INDEX_LIST keys share the last bin, for example many equal scores. One block reads the row again and
++// divides the bin by the bits of the keys until the key of the last winner is known.
++__device__ __forceinline__ uint32_t nc_index_divide(const nc_index_row & row, uint32_t cut, uint32_t & need) {
++    __shared__ uint32_t hist[INDEX_BINS];
++    __shared__ nc_index_cut found;
++    const int tid = threadIdx.x, lane = tid & 63;
++    const float bottom = cut ? (float) cut : -INFINITY, top = cut < INDEX_BINS - 1u ? (float) (cut + 1u) : INFINITY;
++    uint32_t low = 0u;
++    #pragma unroll 1
++    for (int bits = 32; bits > 0;) {
++        const int shift = max(0, bits - 12);
++        #pragma unroll
++        for (int b = 0; b < INDEX_BINS / 256; ++b) hist[b * 256 + tid] = 0u;
++        __syncthreads();
++        row.each([&](int, float4 f, int left) {
++            const float v[4] = {f.x, f.y, f.z, f.w};
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                const float at = nc_index_place(v[j]);
++                const uint32_t key = nc_index_key(v[j]);
++                const bool in = j < left && at >= bottom && at < top && (bits == 32 || (key - low) >> bits == 0u);
++                const bool equal = in && key == 0x80000000u;   // many scores are zero
++                const unsigned long long same = __ballot(equal);
++                if (equal ? lane == __ffsll(same) - 1 : in) atomicAdd(&hist[(key - low) >> shift], equal ? (uint32_t) __popcll(same) : 1u);
++            }
++        });
++        __syncthreads();
++        uint32_t h[INDEX_BINS / 256];
++        #pragma unroll
++        for (int j = 0; j < INDEX_BINS / 256; ++j) h[j] = hist[tid * (INDEX_BINS / 256) + j];
++        nc_index_find(h, need, found);
++        low += found.cut << shift;
++        need -= found.above;
++        bits = shift;
++        __syncthreads();
++    }
++    return low;
++}
++
++// Grid: (INDEX_PARTS, rows) blocks of 256, after k_nc_index_count.
++__global__ void __launch_bounds__(256, 2) k_nc_index_write(
++        const float * __restrict__ scores, int32_t * __restrict__ sel_idx, uint32_t * __restrict__ bins,
++        int p0, int stride, int top_k, const int32_t *position = nullptr) {
++    if (position) p0 = *position;
++    __shared__ uint32_t list[INDEX_LIST], from[INDEX_LIST], total[2][INDEX_PARTS * 4], last, better;
++    const int tid = threadIdx.x, wave = tid >> 6, lane = tid & 63, row = blockIdx.y, n = p0 + row + 1;
++    uint32_t * mine = bins + (size_t) row * INDEX_WORDS, * info = mine + INDEX_BINS, * wins = info + 4;
++    uint32_t * glist = wins + INDEX_PARTS * 4, * gfrom = glist + INDEX_LIST;
++    // Each block clears a stretch of the histogram. Nothing below reads it.
++    #pragma unroll 1
++    for (int b = blockIdx.x * 256 + tid; b < INDEX_BINS; b += INDEX_PARTS * 256) mine[b] = 0u;
++    if (n <= top_k) return;
++    const uint32_t cut = info[1], size = info[2];
++    uint32_t need = info[3], key;
++    const float * sc = scores + (size_t) row * stride;
++    int32_t * dst = sel_idx + (size_t) row * top_k;
++    if (size > (uint32_t) INDEX_LIST) {
++        if (blockIdx.x) return;
++        const nc_index_row own(sc, n, wave, 4);
++        key = nc_index_divide(own, cut, need);
++        uint32_t above = 0, equal = 0;
++        own.each([&](int, float4 f, int left) {
++            const float v[4] = {f.x, f.y, f.z, f.w};
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                const uint32_t k = nc_index_key(v[j]);
++                above += (uint32_t) __popcll(__ballot(j < left && k > key)); equal += (uint32_t) __popcll(__ballot(j < left && k == key));
++            }
++        });
++        if (!lane) { total[0][wave] = above; total[1][wave] = equal; }
++    } else {
++        #pragma unroll 1
++        for (int i = tid; i < INDEX_PARTS * 4; i += 256) { total[0][i] = wins[i]; total[1][i] = 0u; }
++        #pragma unroll 1
++        for (uint32_t i = tid; i < size; i += 256) { list[i] = glist[i]; from[i] = gfrom[i]; }
++        __syncthreads();
++        #pragma unroll 1
++        for (uint32_t at = tid; at < size; at += 256) {   // the need-th largest of the listed keys, by counting
++            const uint32_t own = list[at];
++            uint32_t over = 0, same = 0;
++            #pragma unroll 1
++            for (uint32_t i = 0; i < size; ++i) { const uint32_t o = list[i]; over += o > own; same += o == own; }
++            if (over < need && over + same >= need) { last = own; better = over; }
++        }
++        __syncthreads();
++        key = last;
++        need -= better;
++        #pragma unroll 1
++        for (uint32_t at = tid; at < size; at += 256)
++            if (list[at] >= key) atomicAdd(&total[list[at] == key][from[at]], 1u);
++    }
++    __syncthreads();
++    const bool alone = size > (uint32_t) INDEX_LIST;
++    const int part = alone ? wave : blockIdx.x * 4 + wave;
++    uint32_t at = 0, tie = (uint32_t) top_k - need;
++    {   // the sums before this wave
++        uint32_t a = 0, t = 0;
++        #pragma unroll 1
++        for (int i = lane; i < part; i += 64) { a += total[0][i]; t += total[1][i]; }
++        #pragma unroll
++        for (int off = 32; off > 0; off >>= 1) { a += __shfl_xor(a, off, 64); t += __shfl_xor(t, off, 64); }
++        at += a; tie += t;
++    }
++    // All strict winners in the order of their positions, then the earliest ties.
++    nc_index_row(sc, n, part, alone ? 4 : INDEX_PARTS * 4).each([&](int p, float4 f, int left) {
++        const uint32_t k[4] = {nc_index_key(f.x), nc_index_key(f.y), nc_index_key(f.z), nc_index_key(f.w)};
++        unsigned long long win[4], same[4];
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) { win[j] = __ballot(j < left && k[j] > key); same[j] = __ballot(j < left && k[j] == key); }
++        auto write = [&](unsigned long long (&m)[4], uint32_t & next) {
++            if (!(m[0] | m[1] | m[2] | m[3])) return;
++            uint32_t i = next;
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) i += __builtin_amdgcn_mbcnt_hi((uint32_t) (m[j] >> 32), __builtin_amdgcn_mbcnt_lo((uint32_t) m[j], 0u));
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) if (m[j] >> lane & 1ull) { if (i < (uint32_t) top_k) dst[i] = p + j; ++i; }
++            next += (uint32_t) (__popcll(m[0]) + __popcll(m[1]) + __popcll(m[2]) + __popcll(m[3]));
++        };
++        write(win, at);
++        write(same, tie);
++    });
++    if (!tid && !blockIdx.x) info[0] = 0u;   // the list is empty for the next step
++}
+diff --git a/quartz/arch/nemochonk/nc_kernels.h b/quartz/arch/nemochonk/nc_kernels.h
+index 94585a0..f7ddf23 100644
+--- a/quartz/arch/nemochonk/nc_kernels.h
++++ b/quartz/arch/nemochonk/nc_kernels.h
+@@ -3778,6 +3778,8 @@ __global__ void __launch_bounds__(256) k_nc_zero_words(uint32_t * g, int n) {
+     for (int i = (int) blockIdx.x * 256 + threadIdx.x; i < n; i += (int) gridDim.x * 256) g[i] = 0u;
+ }
+ 
++#include "nc_index_fast.h"
++
+ // The top_k largest scores of a row: all strict winners, then the earliest ties, each in the order of their
+ // positions, so every card picks the same list. 512 threads, each owns a stretch of the row and holds up to Hold keys
+ // in registers. A row of up to 512 * Hold keys is therefore read once, in one go. Such a row is counted by value: 4096
+diff --git a/quartz/arch/nemochonk/nc_tp2_plan.h b/quartz/arch/nemochonk/nc_tp2_plan.h
+index 41fbc4c..3998e35 100644
+--- a/quartz/arch/nemochonk/nc_tp2_plan.h
++++ b/quartz/arch/nemochonk/nc_tp2_plan.h
+@@ -46,7 +46,7 @@ size_t plan_card(const qz_loader &l,int c,bool mtp) const {
+     for (int n:{64*64,NC_WY_L*64,NC_WY_L*64,NC_WY_C*NC_WY_L,NC_WY_C+1}) plane(wy*n*4);
+     for (int n:{512,128,4,3072}) plane(m*n*4);
+     plane(size_t(scratch_rows())*((capacity+63)&~63)*4);
+-    if (walk) plane(rows*TOPK_WORDS*4);
++    if (walk) plane((size_t(rows)*TOPK_WORDS + 2*INDEX_WORDS)*4);
+     for (int n:{2048,512,10,10}) plane(m*n*4);
+     plane(514*4);
+     for (int i=0;i<3;i++) plane(m*10*4);
+diff --git a/quartz/arch/nemochonk/nc_tp2_two.h b/quartz/arch/nemochonk/nc_tp2_two.h
+index 9fce591..cf34a66 100644
+--- a/quartz/arch/nemochonk/nc_tp2_two.h
++++ b/quartz/arch/nemochonk/nc_tp2_two.h
+@@ -55,6 +55,14 @@
+             const int32_t *at = row_at(k,graph,r);
+             float *scores = k.dsa_scores + size_t(r)*capacity;
+             int32_t *sel = k.dsa_sel + size_t(r)*top;
++            if (fast_index(k)) {
++                const dim3 parts(INDEX_PARTS,1);
++                uint32_t *bins = index_bins(k,r);
++                k_nc_index_score<1><<<INDEX_GROUPS,256,0,k.st>>>(k.idx_q + r*512,k.idx_w + r*4,k.ikc[il] + first_row(r)*128,scores,bins,p,capacity,at);
++                k_nc_index_count<<<parts,256,0,k.st>>>(scores,bins,p,capacity,top,at);
++                k_nc_index_write<<<parts,256,0,k.st>>>(scores,sel,bins,p,capacity,top,at);
++                continue;
++            }
+             k_nc_dsa_score_walk<1><<<nc_score_groups(1),256,0,k.st>>>(k.idx_q + r*512,k.idx_w + r*4,k.ikc[il] + first_row(r)*128,
+                 scores,p,capacity,1,at);
+             if (kind == 1) { k_nc_dsa_topk<true><<<1,512,0,k.st>>>(scores,sel,p,capacity,top,1,at); continue; }
