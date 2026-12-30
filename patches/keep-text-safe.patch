@@ -1,0 +1,191 @@
+diff --git a/quartz/arch/nemochonk/nc_model.cpp b/quartz/arch/nemochonk/nc_model.cpp
+index 39a17b4..c035fba 100644
+--- a/quartz/arch/nemochonk/nc_model.cpp
++++ b/quartz/arch/nemochonk/nc_model.cpp
+@@ -13,6 +13,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <memory>
++#include <new>
+ #include <string>
+ #include <vector>
+ 
+@@ -153,9 +154,16 @@ struct nc_ctx final : qz_ctx {
+     }
+ 
+     void kv_stats(int & resident_tokens, int & total_ctx_tokens) const override {
+-        resident_tokens = (int) prefix.keys.size();
++        resident_tokens = resident.load(std::memory_order_relaxed);
+         total_ctx_tokens = engine.capacity;
+     }
++    std::atomic<int> resident{0};
++    void publish_rows(int rows) {
++#if QZ_NC == 2
++        if (at[1]) rows += at[1]->pos;
++#endif
++        resident.store(rows, std::memory_order_relaxed);
++    }
+ 
+ #if QZ_NC == 2
+     int rows_next = 0;     // engine thread only
+@@ -165,7 +173,7 @@ struct nc_ctx final : qz_ctx {
+             // The cached prompt may hold ids whose rows change now.
+             rows_next = 0;
+             const auto image = [&](uint64_t k) { return k >= (uint64_t) engine.hp.n_vocab; };
+-            if (!park.on() || std::any_of(prefix.keys.begin(), prefix.keys.end(), image)) { prefix.drop(); park.lost(); }
++            if (!park.on() || std::any_of(prefix.keys.begin(), prefix.keys.end(), image)) { prefix.drop(); park.lost(); publish_rows(0); }
+             if (park.on()) park.forget(image);
+             if (reset) *reset = 1;
+         }
+@@ -288,6 +296,7 @@ struct nc_ctx final : qz_ctx {
+         st.n_prompt = n_prompt;
+         st.req_id = req_id;
+         auto finish = [&](int why) {
++            publish_rows((int) prefix.keys.size());
+             st.stop = why;
+             if (out) *out = st;
+             return why == -1 ? -1 : 0;
+@@ -382,7 +391,7 @@ struct nc_ctx final : qz_ctx {
+             for (int p0 = p_start, m; p0 < n_prompt; p0 += m) {
+                 if (aborted.load() || (enter_abort && enter_abort->load())) {
+                     // The cards stand between two chunks, as after a pause: what they have read stays for the next request.
+-                    if (p0 > 0) prefix.keys.assign(pkeys.begin(), pkeys.begin() + p0);
++                    if (p0 > 0) { pkeys.resize(p0); prefix.keys.swap(pkeys); }
+                     else {
+                         prefix.drop();
+ #if QZ_NC == 2
+@@ -394,6 +403,7 @@ struct nc_ctx final : qz_ctx {
+                 m = std::min(ends ? step - p0 % step : step, n_prompt - p0);
+                 const bool last = (p0 + m == n_prompt);
+                 next_tok = engine.forward_chunk(prompt + p0, m, p0, last, false, nullptr, true);
++                publish_rows(p0 + m);
+                 ++st.prefill_cycles;
+                 // State at this chunk's end, a multiple of step. A later prompt that shares the text
+                 // up to here rounds as in a cold run if every chunk before it was a full one.
+@@ -519,6 +529,7 @@ struct nc_ctx final : qz_ctx {
+                     }
+                     cur_tok = pred[k_last];
+                     cur_pos += n_acc;
++                    publish_rows(cur_pos);
+                     if (mtp_auto) {
+                         const int max_auto_k = (cur_pos >= 8192) ? 2 : 3;
+                         if (n_acc == T) cur_mtp_k = std::min(max_auto_k, cur_mtp_k + 1);
+@@ -533,6 +544,7 @@ struct nc_ctx final : qz_ctx {
+ #endif
+                     if (!prefix.slots.empty()) prefix.keys.push_back((uint32_t) tok);
+                     ++cur_pos;
++                    publish_rows(cur_pos);
+                     ++st.decode_cycles;
+                     ++st.decode_tok;
+                     if (is_stop(cur_tok)) { why = 1; break; }
+@@ -542,7 +554,13 @@ struct nc_ctx final : qz_ctx {
+             }
+             if (!prefix.slots.empty()) {
+                 // An abort is seen between two rounds, so the state is as exact as at any other end.
+-                if (cur_pos > n_prompt && !engine.use_four) prefix.take(cur_pos);
++                if (cur_pos > n_prompt && !engine.use_four) {
++                    try { prefix.take(cur_pos); }
++                    catch (const std::bad_alloc &) {
++                        if (why != 2) throw;
++                        fprintf(stderr, "nemochonk: no memory to keep the last state of a stopped request\n");
++                    }
++                }
+             }
+ #if QZ_NC == 2
+             if (why == 5) park.stopped(req_id);
+diff --git a/quartz/arch/nemochonk/nc_two_chats.h b/quartz/arch/nemochonk/nc_two_chats.h
+index 910515a..1c8b961 100644
+--- a/quartz/arch/nemochonk/nc_two_chats.h
++++ b/quartz/arch/nemochonk/nc_two_chats.h
+@@ -126,29 +126,38 @@
+             ++b.rounds; ++b.rows;
+             qz_bemit(b, &out[i], 1);
+         }
++        publish_rows(at[0] ? at[0]->pos : (int) prefix.keys.size());
+     }
+     void leave_stream(stream & b) {
+         nc::watchdog::scope copies(engine.timer, 60);
+         if (b.region >= 0) {
+             at[b.region] = nullptr;
+-            const bool keep = !broken && b.stop != -1;      // aborted (2): between two rounds, its rows are good
++            bool keep = !broken && b.stop != -1;
++            if (keep) {
++                auto & cache = b.region ? second : prefix;
++                try {
++                    cache.keys = rows_of(b);
++                    if (b.pos > b.r->n_prompt) cache.take(b.pos);
++                } catch (const std::bad_alloc &) {
++                    if (b.stop != 2) throw;
++                    fprintf(stderr, "nemochonk: no memory to keep the stopped chat\n");
++                    keep = false;
++                }
++            }
+             if (b.region == 1 && keep && b.hand && !at[0]) {      // it goes on alone, and drafts again
+                 try {
+-                    second.keys = rows_of(b);
+-                    if (b.pos > b.r->n_prompt) second.take(b.pos);
+                     park.saves_first();
+                     engine.to_first(b.pos);
+                     park.back(b.r->id);
+                 } catch (const nc::nc_error &) { broken = true; }
+             } else if (b.region == 1) {
+-                if (keep) { second.keys = rows_of(b); if (b.pos > b.r->n_prompt) second.take(b.pos); park.leave_second(b.stop == 5 ? b.r->id : 0); }
++                if (keep) park.leave_second(b.stop == 5 ? b.r->id : 0);
+                 else park.lost_second();
+             } else if (keep) {
+-                prefix.keys = rows_of(b);
+-                if (b.pos > b.r->n_prompt) prefix.take(b.pos);
+                 engine.pos_cur = b.pos;
+                 if (b.stop == 5) park.stopped(b.r->id);
+             } else { prefix.drop(); park.lost(); }
++            publish_rows(at[0] ? at[0]->pos : (int) prefix.keys.size());
+         }
+         if (b.stop == 5 && b.over) sched.turn = true;    // to the back of the queue
+         park_line("a chat left the pair");
+diff --git a/quartz/core/chat_park.h b/quartz/core/chat_park.h
+index cdc7a4b..c801506 100644
+--- a/quartz/core/chat_park.h
++++ b/quartz/core/chat_park.h
+@@ -55,6 +55,7 @@ public:
+     void moved() {
+         qz_pcache & to = *other.pc;
+         to.drop();
++        to.base = pc->base;
+         const int rows = (int) pc->keys.size();
+         size_t n = 0;
+         for (int want : {deepest(pc->slots, rows, rows + 1), held_prompt})
+@@ -85,7 +86,11 @@ public:
+     // The second place's conversation goes on alone in the first, whose own has ended: call saves_first(),
+     // then copy the rows and the state on the cards, then back(). No host memory is needed for it.
+     void saves_first() {
+-        if (!lent && (int) pc->keys.size() >= GAIN) (void) save(0, 0, nullptr);
++        const bool waits = held_req && alive(held_req);
++        if (!lent && (waits || (int) pc->keys.size() >= GAIN)) {
++            if (save(waits ? held_req : 0, 0, nullptr)) lossy = false;
++            else if (waits) lossy = true;
++        }
+         lost();
+         pc->drop();
+     }
+@@ -393,7 +398,8 @@ private:
+             if (s->pos <= shared) twin(*s, t, pc->blobs, pc->ncard);
+             else { std::swap(t, *s); s->pos = -1; }
+         }
+-        c->keys = pc->keys;
++        if (first) c->keys.swap(pc->keys);  // leave_second drops this list right after
++        else c->keys = pc->keys;
+         c->prompt = held_prompt;
+         c->req = req;
+         c->use = ++clock;
+diff --git a/tests/park/pair_test.cpp b/tests/park/pair_test.cpp
+index 12ca168..fd351dc 100644
+--- a/tests/park/pair_test.cpp
++++ b/tests/park/pair_test.cpp
+@@ -110,6 +110,7 @@ struct nc_ctx : qz_ctx {
+     std::map<int, uint64_t> ways;          // and in which pieces
+     bool supports_yield() const override { return park.on() && turn_ms > 0; }
+     bool keyed_sampling() const override { return true; }
++    void publish_rows(int) {}
+     void park_line(const char *) const {}
+     void info(qz_model_info *) const override {}
+     int max_ctx() const override { return CAP; }
