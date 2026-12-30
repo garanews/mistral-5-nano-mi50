@@ -55,6 +55,7 @@ git -C "$out/quartz-src" apply --whitespace=error "$here/patches/fast-sampling.p
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/less-waiting.patch"       # a shorter draft head, a processor that may rest
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/several-chats.patch"      # two chats in one step, more of them in turns
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/fast-index.patch"         # long texts: the index of the attention in three launches instead of seven
+git -C "$out/quartz-src" apply --whitespace=error "$here/patches/keep-text.patch"          # a stopped request keeps what was read, and the way back stays short
 
 bin=$rocm/llvm/bin
 cc=$bin/clang++
