@@ -9,6 +9,7 @@ The build script downloads quartz and llama.cpp from their own sources. The mode
 | `patches/fast-index.patch` | written by [garanews](https://github.com/garanews) for this project. The layout of the scan (16 lanes per key, sums folded with DPP) follows `m5_index.h` of [quartz](https://github.com/iacopPBK/gfx906-quartz) by iacopPBK, commit `0fd8484` | MIT |
 | `patches/keep-text.patch` | written by [garanews](https://github.com/garanews) for this project | MIT |
 | `patches/keep-text-safe.patch` | written for this project, a small addition to `keep-text.patch` | MIT |
+| `patches/fast-reading.patch` | written by [garanews](https://github.com/garanews) for this project. It uses the bins and keys of `fast-index.patch` | MIT |
 | `tools/link-check.cpp` | the write kernel and the message format of our exchange, built on gfx906-quartz | MIT |
 | `image/nano-image.cpp` | uses and is compiled together with `tools/mtmd` from [llama.cpp](https://github.com/ggml-org/llama.cpp), commit `a537382` | MIT |
 | copying in the source stream, computing while the cards exchange, fetching a packet in one go, splitting the last step over all cards, 8-bit reading, the outline of the 4-bit weights, the half-wave layout of the last mixer step | ideas and in part code from pull request 48, commit `0d1a988`, by DByte308 | MIT |

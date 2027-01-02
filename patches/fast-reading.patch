@@ -1,0 +1,281 @@
+diff --git a/quartz/arch/nemochonk/nc_engine.h b/quartz/arch/nemochonk/nc_engine.h
+index 37fc873..2263fef 100644
+--- a/quartz/arch/nemochonk/nc_engine.h
++++ b/quartz/arch/nemochonk/nc_engine.h
+@@ -3981,6 +3981,12 @@ struct nc_engine {
+                                     k_nc_dsa_reduce4<<<dim3(((n_vis_b + 3) / 4 + 255) / 256, ns), 256, 0, K.st>>>(
+                                         dots_f16, K.idx_w + (size_t) at * hp.idx_n_head, scores_strip + (size_t) s0 * ldc, p0_mb + at, n_vis_b, ldc, ns);
+                                 }
++#if QZ_NC == 2
++                                if (trial.readindex && p0_mb + r0 >= 16384 && p0_mb + r0 + nb <= READ_LIMIT && hp.idx_top_k == 2048)
++                                    k_nc_index_rows<<<nb, 512, 0, K.st>>>(
++                                        scores_strip, K.dsa_sel + (size_t) r0 * hp.idx_top_k, p0_mb + r0, ldc, hp.idx_top_k, nb);
++                                else   // up to there a row fits in the registers and is read once
++#endif
+                                 k_nc_dsa_topk<TP == 2><<<nb, 512, 0, K.st>>>(
+                                     scores_strip, K.dsa_sel + (size_t) r0 * hp.idx_top_k, p0_mb + r0, ldc, hp.idx_top_k, nb);
+                             }
+diff --git a/quartz/arch/nemochonk/nc_host.h b/quartz/arch/nemochonk/nc_host.h
+index bcd730f..6bd5241 100644
+--- a/quartz/arch/nemochonk/nc_host.h
++++ b/quartz/arch/nemochonk/nc_host.h
+@@ -47,6 +47,7 @@ struct trial_set {
+     bool rmsslice = false;
+     bool ends = false;       // server: a prefix snapshot at the end of every prompt chunk
+     bool fastindex = false;  // decode, 1 or 2 rows: the index in three launches (nc_index_fast.h), same bits
++    bool readindex = false;  // reading beyond 16,384 positions: choose the important ones in two reads instead of five, same list
+     bool topkpos = false;    // decode: choose the wide top-k by position, not by capacity
+     bool woq8 = false;       // TP2 prefill: fuse GDP output norm with Q8 quant for wo
+     bool dhead = false;      // TP2 draft: score only the reordered draft rows of output.weight
+@@ -87,6 +88,7 @@ struct trial_set {
+         if (name == "rmsslice") return rmsslice = true;
+         if (name == "ends") return ends = true;
+         if (name == "fastindex") return fastindex = true;
++        if (name == "readindex") return readindex = true;
+         if (name == "topkpos") return topkpos = true;
+         if (name == "woq8") return woq8 = true;
+         if (name == "dhead") return dhead = true;
+@@ -115,7 +117,7 @@ struct trial_set {
+     }
+     // Accepted on 22.12.2026 with depth 1 and Q8: same words as the plain path on every tested text.
+     static constexpr const char * standard = "pf8,packed,woq8,wyscan,fp4fast,argmax64,rmsslice,uppair,vup,vdown,vgemv,"
+-                                             "dhead,vdec,actq8,gselect,hcq8,vup2,vdownlds,topkpos,fastindex,ends,rbf16,"
++                                             "dhead,vdec,actq8,gselect,hcq8,vup2,vdownlds,topkpos,fastindex,readindex,ends,rbf16,"
+                                              "top64,"      // 26.12.2026: sampled steps, same words, +12 %
+                                              // 23.12.2026: reads a sixth faster; with SLOT32 and DICHT32 closer to the exact path than the list
+                                              // before (19 texts, 15201 positions: 223 instead of 274 other winners).
+diff --git a/quartz/arch/nemochonk/nc_index_read.h b/quartz/arch/nemochonk/nc_index_read.h
+new file mode 100644
+index 0000000..a38cc6a
+--- /dev/null
++++ b/quartz/arch/nemochonk/nc_index_read.h
+@@ -0,0 +1,215 @@
++// The 2,048 positions of the index while reading, a block per row: the same positions in the same order as
++// k_nc_dsa_topk<true>, for rows that no longer fit in its registers. That one then reads the row five times.
++// Here twice: the first time for a histogram, the second time every score from the bin of the last winner upwards
++// goes into the local memory that the histogram no longer needs. The rest happens there.
++#pragma once
++
++static constexpr int READ_SPAN = 256, READ_STEPS = 1024, READ_LIMIT = READ_SPAN * READ_STEPS;   // scores per step of a wave
++static constexpr int READ_KEYS = 1024, READ_FOUND = INDEX_BINS - READ_KEYS;                      // 2,047 sure winners and the last bin fit
++struct nc_read_shared { uint32_t hist[INDEX_BINS], step[READ_STEPS], wave[16], cut, above, size, listed, last, better; };
++
++// The thread again, unknown to the compiler: otherwise it keeps addresses from one phase to the next, and a row costs
++// more than the 40 registers that let three blocks share a compute unit.
++__device__ __forceinline__ int nc_read_tid() { int t = threadIdx.x; asm volatile("" : "+v"(t)); return t; }
++// The bin in which the count from the top reaches need, 512 threads.
++__device__ __forceinline__ void nc_read_find(nc_read_shared & g, uint32_t need) {
++    const int tid = nc_read_tid(), wave = tid >> 6, lane = tid & 63;
++    uint32_t h[8], sum = 0;
++    #pragma unroll
++    for (int j = 0; j < 8; ++j) { h[j] = g.hist[tid * 8 + j]; sum += h[j]; }
++    uint32_t ws = sum;
++    #pragma unroll
++    for (int off = 1; off < 64; off <<= 1) { const uint32_t up = __shfl_down(ws, off, 64); if (lane + off < 64) ws += up; }
++    if (!lane) g.wave[wave] = ws;
++    __syncthreads();
++    uint32_t a = ws - sum;
++    #pragma unroll 1
++    for (int w = wave + 1; w < 8; ++w) a += g.wave[w];
++    #pragma unroll
++    for (int j = 7; j >= 0; --j) {
++        if (a < need && a + h[j] >= need) { g.cut = (uint32_t) (tid * 8 + j); g.above = a; g.size = h[j]; }
++        a += h[j];
++    }
++    __syncthreads();
++}
++// The sum of v over all threads before this one, and over all of them.
++__device__ __forceinline__ uint32_t nc_read_before(nc_read_shared & g, uint32_t v, uint32_t & all) {
++    const int tid = nc_read_tid(), wave = tid >> 6, lane = tid & 63;
++    uint32_t ws = v;
++    #pragma unroll
++    for (int off = 1; off < 64; off <<= 1) { const uint32_t up = __shfl_up(ws, off, 64); if (lane >= off) ws += up; }
++    if (lane == 63) g.wave[wave] = ws;
++    __syncthreads();
++    uint32_t a = ws - v, t = 0;
++    #pragma unroll 1
++    for (int w = 0; w < 8; ++w) { if (w < wave) a += g.wave[w]; t += g.wave[w]; }
++    all = t;
++    __syncthreads();
++    return a;
++}
++
++// Grid: <<<m, 512>>>, p0 + m <= READ_LIMIT. Rows of scores start at multiples of four.
++__global__ void __launch_bounds__(512, 3) k_nc_index_rows(
++        const float * __restrict__ scores, int32_t * __restrict__ sel_idx, int p0, int stride, int top_k, int m) {
++    __shared__ nc_read_shared g;
++    const int row = blockIdx.x, n = p0 + row + 1, tid = threadIdx.x, wave = tid >> 6, lane = tid & 63;
++    if (row >= m || n <= top_k) return;
++    const float4 * sc = (const float4 *) (scores + (size_t) row * stride);
++    int32_t * dst = sel_idx + (size_t) row * top_k;
++    const int steps = (n + READ_SPAN - 1) / READ_SPAN;
++    // use(step, position, score, is it inside the row), 256 scores of a wave at a time.
++    auto each = [&](auto use) {
++        const int t = nc_read_tid(), at = (t & 63) * 4;
++        #pragma unroll 1
++        for (int s = t >> 6; s < steps; s += 8) {
++            const int p = s * READ_SPAN + at;
++            float4 f = make_float4(0.f, 0.f, 0.f, 0.f);
++            if (p < n) f = sc[p >> 2];
++            const float v[4] = {f.x, f.y, f.z, f.w};
++            const bool in[4] = {p < n, p + 1 < n, p + 2 < n, p + 3 < n};
++            use(s, p, v, in);
++        }
++    };
++    auto clear = [&] {
++        const int t = nc_read_tid();
++        #pragma unroll
++        for (int b = 0; b < 8; ++b) g.hist[b * 512 + t] = 0u;
++        if (!tid) g.listed = 0u;
++        __syncthreads();
++    };
++    // The place of this lane's four entries among those of the wave, in the order of their positions.
++    auto place = [&](const unsigned long long (&k)[4], uint32_t (&at)[4], uint32_t & all) {
++        uint32_t i = 0; all = 0;
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            i += __builtin_amdgcn_mbcnt_hi((uint32_t) (k[j] >> 32), __builtin_amdgcn_mbcnt_lo((uint32_t) k[j], 0u));
++            all += (uint32_t) __popcll(k[j]);
++        }
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) { at[j] = i; i += (uint32_t) (k[j] >> lane & 1ull); }
++    };
++    clear();
++    each([&](int, int, const float (&v)[4], const bool (&in)[4]) {
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) if (in[j]) atomicAdd(&g.hist[nc_index_bin(v[j])], 1u);
++    });
++    __syncthreads();
++    nc_read_find(g, (uint32_t) top_k);
++    const uint32_t cut = g.cut, size = g.size;
++    uint32_t need = (uint32_t) top_k - g.above;
++    __syncthreads();
++    if (size <= (uint32_t) READ_KEYS) {
++        const float bottom = cut ? (float) cut : -INFINITY, top = cut < INDEX_BINS - 1u ? (float) (cut + 1u) : INFINITY;
++        each([&](int s, int p, const float (&v)[4], const bool (&in)[4]) {
++            unsigned long long all[4], last[4];
++            bool a[4], l[4];
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                const float at = nc_index_place(v[j]);
++                a[j] = in[j] && at >= bottom; l[j] = a[j] && at < top;
++                all[j] = __ballot(a[j]);
++            }
++            if (!(all[0] | all[1] | all[2] | all[3])) { if (!lane) g.step[s] = 0u; return; }
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) last[j] = __ballot(l[j]);
++            uint32_t at[4], key[4], count, keys, from = 0;
++            place(all, at, count); place(last, key, keys);
++            if (!lane) { from = atomicAdd(&g.listed, count | keys << 16); g.step[s] = (from & 0xffffu) << 16 | count; }
++            from = __builtin_amdgcn_readfirstlane(from);
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) if (a[j]) {
++                const uint32_t k = (from >> 16) + key[j];
++                g.hist[(from & 0xffffu) + at[j]] = (uint32_t) (p + j) | (l[j] ? 0x80000000u | k << 18 : 0u);
++                if (l[j]) g.hist[READ_FOUND + k] = nc_index_key(v[j]);
++            }
++        });
++        __syncthreads();
++        #pragma unroll 1
++        for (uint32_t at = tid; at < size; at += 512) {   // the need-th largest of the listed keys, by counting
++            const uint32_t own = g.hist[READ_FOUND + at];
++            uint32_t over = 0, before = 0;   // equal keys rank in the order of the list, so exactly one thread writes
++            #pragma unroll 4
++            for (uint32_t i = 0; i < size; ++i) { const uint32_t o = g.hist[READ_FOUND + i]; over += o > own; before += o == own && i < at; }
++            if (over + before + 1u == need) { g.last = own; g.better = over; }
++        }
++        __syncthreads();
++        const uint32_t key = g.last;
++        uint32_t tie = (uint32_t) top_k - need + g.better, at = 0;
++        // All strict winners in the order of their positions, then the earliest ties.
++        #pragma unroll 1
++        for (int s = tid; s < ((steps + 511) & ~511); s += 512) {
++            const uint32_t own = s < steps ? g.step[s] : 0u, from = own >> 16, count = own & 0xffffu;
++            auto kind = [&](uint32_t e) -> uint32_t {   // 1 a winner, 65536 a tie, 0 neither
++                if (!(e >> 31)) return 1u;
++                const uint32_t k = g.hist[READ_FOUND + (e >> 18 & 1023u)];
++                return k > key ? 1u : k == key ? 65536u : 0u;
++            };
++            uint32_t mine = 0, all;
++            #pragma unroll 1
++            for (uint32_t i = 0; i < count; ++i) mine += kind(g.hist[from + i]);
++            const uint32_t before = nc_read_before(g, mine, all);
++            uint32_t w = at + (before & 0xffffu), t = tie + (before >> 16);
++            #pragma unroll 1
++            for (uint32_t i = 0; i < count; ++i) {
++                const uint32_t e = g.hist[from + i], k = kind(e);
++                if (k == 1u) dst[w++] = (int32_t) (e & 0x3ffffu);
++                else if (k && t < (uint32_t) top_k) dst[t++] = (int32_t) (e & 0x3ffffu);
++            }
++            at += all & 0xffffu; tie += all >> 16;
++        }
++        return;
++    }
++    // Rare: more keys share the last bin than fit, for example many equal scores. Divide by the bits of the keys.
++    uint32_t key = 0u; need = (uint32_t) top_k;
++    #pragma unroll 1
++    for (int bits = 32; bits > 0;) {
++        const int shift = max(0, bits - 12);
++        clear();
++        each([&](int, int, const float (&v)[4], const bool (&in)[4]) {
++            #pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                const uint32_t k = nc_index_key(v[j]);
++                const bool take = in[j] && (bits == 32 || (k - key) >> bits == 0u), equal = take && k == 0x80000000u;   // many scores are zero
++                const unsigned long long same = __ballot(equal);
++                if (equal ? lane == __ffsll(same) - 1 : take) atomicAdd(&g.hist[(k - key) >> shift], equal ? (uint32_t) __popcll(same) : 1u);
++            }
++        });
++        __syncthreads();
++        nc_read_find(g, need);
++        key += g.cut << shift; need -= g.above; bits = shift;
++        __syncthreads();
++    }
++    each([&](int s, int, const float (&v)[4], const bool (&in)[4]) {
++        uint32_t c = 0;
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            const uint32_t k = nc_index_key(v[j]);
++            c += (uint32_t) __popcll(__ballot(in[j] && k > key)) + ((uint32_t) __popcll(__ballot(in[j] && k == key)) << 16);
++        }
++        if (!lane) g.step[s] = c;
++    });
++    __syncthreads();
++    uint32_t w = 0, t = (uint32_t) top_k - need;
++    #pragma unroll 1
++    for (int s = tid; s < ((steps + 511) & ~511); s += 512) {   // from counts to places; ties beyond top_k are not written
++        const uint32_t own = s < steps ? g.step[s] : 0u;
++        uint32_t wins, ties;
++        const uint32_t a = nc_read_before(g, own & 0xffffu, wins), b = nc_read_before(g, own >> 16, ties);
++        if (s < steps) g.step[s] = (w + a) | min(t + b, (uint32_t) top_k) << 16;
++        w += wins; t += ties;
++        __syncthreads();
++    }
++    each([&](int s, int p, const float (&v)[4], const bool (&in)[4]) {
++        unsigned long long win[4], same[4];
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) { const uint32_t k = nc_index_key(v[j]); win[j] = __ballot(in[j] && k > key); same[j] = __ballot(in[j] && k == key); }
++        const uint32_t from = g.step[s];
++        uint32_t a[4], b[4], all;
++        place(win, a, all); place(same, b, all);
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            if (win[j] >> lane & 1ull) dst[(from & 0xffffu) + a[j]] = p + j;
++            else if ((same[j] >> lane & 1ull) && (from >> 16) + b[j] < (uint32_t) top_k) dst[(from >> 16) + b[j]] = p + j;
++        }
++    });
++}
+diff --git a/quartz/arch/nemochonk/nc_kernels.h b/quartz/arch/nemochonk/nc_kernels.h
+index f7ddf23..953abca 100644
+--- a/quartz/arch/nemochonk/nc_kernels.h
++++ b/quartz/arch/nemochonk/nc_kernels.h
+@@ -3779,6 +3779,9 @@ __global__ void __launch_bounds__(256) k_nc_zero_words(uint32_t * g, int n) {
+ }
+ 
+ #include "nc_index_fast.h"
++#if QZ_NC == 2
++#include "nc_index_read.h"
++#endif
+ 
+ // The top_k largest scores of a row: all strict winners, then the earliest ties, each in the order of their
+ // positions, so every card picks the same list. 512 threads, each owns a stretch of the row and holds up to Hold keys
