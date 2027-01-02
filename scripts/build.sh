@@ -58,6 +58,7 @@ git -C "$out/quartz-src" apply --whitespace=error "$here/patches/fast-index.patc
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/keep-text.patch"          # a stopped request keeps what was read, and the way back stays short
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/keep-text-safe.patch"     # the same, also when the memory of the computer runs out
 git -C "$out/quartz-src" apply --whitespace=error "$here/patches/fast-reading.patch"       # long texts: the important positions in two reads instead of five while reading
+git -C "$out/quartz-src" apply --whitespace=error "$here/patches/fast-score.patch"         # the same: the scores of the index in one launch of our own instead of rocBLAS and a reduction
 
 bin=$rocm/llvm/bin
 cc=$bin/clang++
