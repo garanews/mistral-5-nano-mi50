@@ -136,6 +136,22 @@ Measured by [garanews](https://github.com/mi50-lab/mistral-5-nano-mi50/issues/1)
 
 **How it was measured:** each text was read once from the beginning. Then the server wrote five answers of 800 tokens each about it, low thinking level: two programming tasks with two seeds each at temperature 1.0 and min-p 0.005, and one answer without randomness. The writing speeds do not include reading. Single answers were up to 6 % away from the average of their line. The texts are C++ headers, about 164,000 tokens of them. The two longest texts repeat a part of these.
 
+### Reading long texts
+
+The table above shows reading before [the faster choice of positions](TUNING.md#reading-on-two-cards). Same machine on 30 December, the same program with and without `readindex`, each text read from the beginning:
+
+| Tokens | Before | Now | Before, t/s | Now, t/s | |
+|---:|---:|---:|---:|---:|---:|
+| 20,560 ¹ | 9.67 s | 9.60 s | 2,127 | **2,142** | +0.7 % |
+| 63,729 ¹ | 32.44 s | 31.19 s | 1,965 | **2,043** | +4.0 % |
+| 104,829 | 57.07 s | 53.73 s | 1,837 | **1,951** | +6.2 % |
+| 163,218 ¹ | 95.67 s | 87.75 s | 1,706 | **1,860** | +9.0 % |
+| 247,445 | 160.75 s | 143.47 s | 1,539 | **1,725** | +12.0 % |
+
+After each text the server wrote one answer without and one with randomness, up to 300 tokens each. All had the same words with both. The speed of writing did not change.
+
+¹ Average of two runs in opposite order, the others were measured once.
+
 ### Two long chats at once
 
 Both chats write 800 tokens about different texts that the server has read before. Tokens per second of both together, including the end of the text, which has to be read again:
